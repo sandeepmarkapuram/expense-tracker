@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "deploy": "npm run build && git add -A && (git diff --cached --quiet || git commit -m \"chore: update\") && git push origin main"
   },
   "dependencies": {
     "jspdf": "^4.2.1",
