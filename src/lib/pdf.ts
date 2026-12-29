@@ -10,7 +10,7 @@ export interface Report {
   typeFilter: TransactionType | 'All';
   /** Rows for the table, already narrowed by typeFilter. */
   transactions: Transaction[];
-  /** Totals for the whole period, whatever the type filter. */
+  /** Totals of `transactions`. */
   summary: ReturnType<typeof summarize>;
   /** Per account, for the whole period */
   balances: AccountSummary[];

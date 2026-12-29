@@ -180,9 +180,19 @@ async function ensureBankTab(id: string): Promise<number> {
 
 /** Reads a number cell, including ones typed by hand into the sheet. */
 function parseAmount(cell: unknown): number | null {
-  const raw = typeof cell === 'number' ? cell : String(cell ?? '').replace(/[₹,\s]/g, '');
+  const raw = typeof cell === 'number' ? cell : stripMoney(cell);
   const amount = raw === '' ? NaN : Number(raw);
   return Number.isFinite(amount) ? amount : null;
+}
+
+/** Drops currency symbols (₹, Rs., INR), commas and spaces. */
+const stripMoney = (cell: unknown) => String(cell ?? '').replace(/₹|rs\.?|inr|,|\s/gi, '');
+
+/** An opening balance cell: null when blank (carry forward), 0 when it holds no number. */
+function parseOpening(cell: unknown): number | null {
+  if (String(cell ?? '').trim() === '') return null;
+  const amount = parseFloat(stripMoney(cell));
+  return Number.isFinite(amount) ? amount : 0;
 }
 
 async function readBankAccounts(id: string): Promise<BankAccount[]> {
@@ -193,7 +203,7 @@ async function readBankAccounts(id: string): Promise<BankAccount[]> {
     // A hand-typed 0042 arrives as the number 42.
     const last4 = String(row[1] ?? '').trim().padStart(4, '0');
     const label = String(row[2] ?? '').trim() || bankLabel(bankName, last4);
-    return [{ bankName, last4, label, openingBalance: parseAmount(row[3]) ?? 0 }];
+    return [{ bankName, last4, label, openingBalance: parseOpening(row[3]) ?? 0 }];
   });
 }
 
@@ -272,7 +282,7 @@ async function readLedger(id: string) {
     const month = parseMonthTab(String(row[0] ?? ''));
     const account = String(row[1] ?? '').trim();
     if (!month || !account) return [];
-    return [{ month, account, opening: parseAmount(row[2]), closing: parseAmount(row[3]), rowIndex: i + 1 }];
+    return [{ month, account, opening: parseOpening(row[2]), closing: parseAmount(row[3]), rowIndex: i + 1 }];
   });
 
   // Accounts since removed from "Bank Accounts" keep their history.

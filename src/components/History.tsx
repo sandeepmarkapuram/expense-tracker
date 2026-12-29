@@ -69,9 +69,9 @@ export default function History({ userName, reloadKey }: { userName: string; rel
   }, [preview]);
 
   const all = result?.transactions ?? [];
-  // The type filter narrows the list only; the summary always covers the whole period.
+  // The list, summary and PDF all follow the type filter; account balances cover every type.
   const transactions = typeFilter === 'All' ? all : all.filter((t) => t.type === typeFilter);
-  const summary = summarize(all);
+  const summary = summarize(transactions);
   const stats = [
     { label: 'Total Expenses', value: summary.expenses, color: TYPE_STYLES.Expense.amount },
     { label: 'Total Deposits', value: summary.deposits, color: TYPE_STYLES.Deposit.amount },
