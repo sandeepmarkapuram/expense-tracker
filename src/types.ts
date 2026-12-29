@@ -15,6 +15,8 @@ export interface BankAccount {
   bankName: string;
   last4: string;
   label: string;
+  /** Balance before the first tracked month */
+  openingBalance: number;
 }
 
 export interface Transaction {

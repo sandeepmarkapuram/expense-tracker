@@ -1,4 +1,5 @@
 import type { Transaction, TransactionType } from '../types';
+import type { AccountSummary } from './balances';
 import { formatDate, type DateRange } from './dates';
 import { formatNumber, sumAmounts, type summarize } from './format';
 
@@ -11,6 +12,8 @@ export interface Report {
   transactions: Transaction[];
   /** Totals for the whole period, whatever the type filter. */
   summary: ReturnType<typeof summarize>;
+  /** Per account, for the whole period */
+  balances: AccountSummary[];
 }
 
 const TYPE_COLORS: Record<TransactionType, [number, number, number]> = {
@@ -47,7 +50,25 @@ export async function buildReport(report: Report) {
     bodyStyles: { fontStyle: 'bold' },
   });
 
-  const summaryBottom = (doc as typeof doc & { lastAutoTable: { finalY: number } }).lastAutoTable.finalY;
+  const tableBottom = () => (doc as typeof doc & { lastAutoTable: { finalY: number } }).lastAutoTable.finalY;
+
+  doc.text('Account-Wise Summary', 14, tableBottom() + 8);
+  const adjusted = report.balances.some((b) => b.adjustment !== 0);
+  autoTable(doc, {
+    startY: tableBottom() + 11,
+    head: [
+      ['Account', 'Opening (Rs.)', 'Deposits (+)', 'Expenses (-)', 'Withdrawals (-)', ...(adjusted ? ['Adjustment'] : []), 'Closing (Rs.)'],
+    ],
+    body: report.balances.map((b) => [
+      b.account.replaceAll('•', '*'),
+      ...[b.opening, b.deposits, b.expenses, b.withdrawals, ...(adjusted ? [b.adjustment] : []), b.closing].map(formatNumber),
+    ]),
+    styles: { fontSize: 8, halign: 'right', overflow: 'linebreak' },
+    headStyles: { fillColor: [51, 65, 85] },
+    columnStyles: { 0: { halign: 'left' } },
+  });
+
+  const summaryBottom = tableBottom();
   const count = `${transactions.length} ${transactions.length === 1 ? 'entry' : 'entries'}`;
   doc.text(`Type: ${typeFilter}  (${count})`, 14, summaryBottom + 8);
 

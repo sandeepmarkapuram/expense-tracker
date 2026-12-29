@@ -12,6 +12,7 @@ import { refreshOnTap } from '../google/auth';
 import { isValidDate, MAX_DATE, MIN_DATE, monthTabName, toISODate } from '../lib/dates';
 import { errorMessage, formatINR } from '../lib/format';
 import BankAccountField from './BankAccountField';
+import StartingBalances, { useStartingBalances } from './StartingBalances';
 
 const LAST_BANK_KEY = 'expense-tracker:last-bank';
 
@@ -50,6 +51,8 @@ export default function AddExpense({ reloadKey }: { reloadKey: number }) {
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
 
+  const starting = useStartingBalances(date, accounts, reloadKey);
+
   const mode = type === 'Withdraw' ? '' : modes[type];
   const needsBank = mode !== 'Cash';
 
@@ -87,19 +90,25 @@ export default function AddExpense({ reloadKey }: { reloadKey: number }) {
     if (!particulars.trim()) return setError('Enter the particulars.');
     if (!(value > 0)) return setError('Enter an amount greater than zero.');
     if (needsBank && !selectedBank) return setError('Select a bank account, or add a new one.');
+    const openings = starting.openings();
+    if (openings === null) return setError('Check the starting balances: one is not a number.');
 
     refreshOnTap();
     setBusy(true);
     setError('');
     try {
-      await addTransaction({
-        type,
-        date,
-        particulars: particulars.trim(),
-        amount: value,
-        mode,
-        bankAccount: needsBank ? selectedBank : '',
-      });
+      await addTransaction(
+        {
+          type,
+          date,
+          particulars: particulars.trim(),
+          amount: value,
+          mode,
+          bankAccount: needsBank ? selectedBank : '',
+        },
+        openings,
+      );
+      starting.reload();
       const config = MODES[type];
       if (config) localStorage.setItem(config.key, mode);
       setSuccess(`Saved ${TYPE_STYLES[type].noun.toLowerCase()} of ${formatINR(value)} to ${monthTabName(date)}.`);
@@ -146,6 +155,7 @@ export default function AddExpense({ reloadKey }: { reloadKey: number }) {
           onChange={(e) => setDate(e.target.value)}
         />
       </div>
+      <StartingBalances state={starting} />
       <div>
         <label className="label" htmlFor="particulars">
           Particulars
@@ -219,7 +229,7 @@ export default function AddExpense({ reloadKey }: { reloadKey: number }) {
         </p>
       )}
 
-      <button type="submit" className={`btn-primary ${TYPE_STYLES[type].button}`} disabled={busy}>
+      <button type="submit" className={`btn-primary ${TYPE_STYLES[type].button}`} disabled={busy || starting.loading}>
         {busy ? <LoaderCircle className="animate-spin" size={20} /> : <Save size={20} />}
         {busy ? 'Saving…' : `Save ${TYPE_STYLES[type].noun}`}
       </button>

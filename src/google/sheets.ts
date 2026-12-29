@@ -1,5 +1,14 @@
 import { TRANSACTION_TYPES, type BankAccount, type Transaction, type TransactionType } from '../types';
-import { monthTabName, monthTabsInRange, parseCellDate, toSerial, type DateRange } from '../lib/dates';
+import { monthTabName, parseCellDate, parseMonthTab, toSerial, type DateRange } from '../lib/dates';
+import {
+  CASH,
+  computeBalances,
+  summarizeAccounts,
+  type AccountSummary,
+  type Ledger,
+  type Overrides,
+  type StoredBalance,
+} from '../lib/balances';
 import { ApiError, googleFetch } from './api';
 import { getAuthState, saveSpreadsheetId } from './auth';
 
@@ -9,7 +18,10 @@ const SPREADSHEET_MIME = 'application/vnd.google-apps.spreadsheet';
 
 const BANK_TAB = 'Bank Accounts';
 const BANK_TAB_ID = 1;
-const BANK_HEADERS = ['Bank Name', 'Last 4 Digits', 'Display Label'];
+const BANK_HEADERS = ['Bank Name', 'Last 4 Digits', 'Display Label', 'Opening Balance'];
+const BALANCE_TAB = 'Monthly Balances';
+const BALANCE_TAB_ID = 2;
+const BALANCE_HEADERS = ['Month', 'Account', 'Opening Balance', 'Closing Balance'];
 const MONTH_HEADERS = ['Date', 'Particulars', 'Amount', 'Mode', 'Bank Account', 'Type'];
 const TYPE_COLUMN = MONTH_HEADERS.indexOf('Type');
 
@@ -154,19 +166,34 @@ export const bankLabel = (bankName: string, last4: string) => `${bankName} •�
 
 async function ensureBankTab(id: string): Promise<number> {
   const existing = (await listTabs(id)).get(BANK_TAB);
-  if (existing !== undefined) return existing;
+  if (existing !== undefined) {
+    // Sheets made before opening balances existed need the D1 header.
+    const [rows] = await readRows(id, [BANK_TAB], 'D1');
+    if (!String(rows[0]?.[0] ?? '').trim()) {
+      await batchUpdate(id, [writeHeaders(existing, BANK_HEADERS.indexOf('Opening Balance'), ['Opening Balance'])]);
+    }
+    return existing;
+  }
   await batchUpdate(id, createTab(BANK_TAB_ID, BANK_TAB, BANK_HEADERS));
   return BANK_TAB_ID;
 }
 
+/** Reads a number cell, including ones typed by hand into the sheet. */
+function parseAmount(cell: unknown): number | null {
+  const raw = typeof cell === 'number' ? cell : String(cell ?? '').replace(/[₹,\s]/g, '');
+  const amount = raw === '' ? NaN : Number(raw);
+  return Number.isFinite(amount) ? amount : null;
+}
+
 async function readBankAccounts(id: string): Promise<BankAccount[]> {
-  const [rows] = await readRows(id, [BANK_TAB], 'A2:C');
+  const [rows] = await readRows(id, [BANK_TAB], 'A2:D');
   return rows.flatMap((row) => {
     const bankName = String(row[0] ?? '').trim();
     if (!bankName) return [];
     // A hand-typed 0042 arrives as the number 42.
     const last4 = String(row[1] ?? '').trim().padStart(4, '0');
-    return [{ bankName, last4, label: String(row[2] ?? '').trim() || bankLabel(bankName, last4) }];
+    const label = String(row[2] ?? '').trim() || bankLabel(bankName, last4);
+    return [{ bankName, last4, label, openingBalance: parseAmount(row[3]) ?? 0 }];
   });
 }
 
@@ -178,20 +205,153 @@ export function listBankAccounts(): Promise<BankAccount[]> {
 }
 
 /** Adds the account unless the same bank + digits is already listed. */
-export function addBankAccount(bankName: string, last4: string): Promise<BankAccount> {
+export function addBankAccount(bankName: string, last4: string, openingBalance = 0): Promise<BankAccount> {
   return withSpreadsheet(async (id) => {
     const sheetId = await ensureBankTab(id);
     const existing = (await readBankAccounts(id)).find(
       (a) => a.last4 === last4 && a.bankName.toLowerCase() === bankName.toLowerCase(),
     );
     if (existing) return existing;
-    const account = { bankName, last4, label: bankLabel(bankName, last4) };
-    await batchUpdate(id, [appendRow(sheetId, [text(bankName), text(last4), text(account.label)])]);
+    const account = { bankName, last4, label: bankLabel(bankName, last4), openingBalance };
+    const row = [text(bankName), text(last4), text(account.label), amountCell(openingBalance)];
+    await batchUpdate(id, [appendRow(sheetId, row)]);
     return account;
   });
 }
 
 // ---- transactions ----
+
+/** Rows saved before the Type column existed are expenses, as is anything unrecognised. */
+function parseType(cell: unknown): TransactionType {
+  const value = String(cell ?? '').trim().toLowerCase();
+  return TRANSACTION_TYPES.find((type) => type.toLowerCase() === value) ?? 'Expense';
+}
+
+/** Every row of every monthly tab. */
+async function readTransactions(id: string, tabs: Map<string, number>) {
+  const monthTabs = [...tabs.keys()].filter((tab) => parseMonthTab(tab));
+  const transactions: Transaction[] = [];
+  /** Unreadable rows per month tab */
+  const skipped = new Map<string, number>();
+  if (monthTabs.length === 0) return { transactions, skipped };
+
+  (await readRows(id, monthTabs, 'A2:F')).forEach((rows, i) => {
+    for (const row of rows) {
+      if (row.every((cell) => String(cell ?? '').trim() === '')) continue;
+      const date = parseCellDate(row[0]);
+      const amount = parseAmount(row[2]);
+      if (!date || amount === null) {
+        skipped.set(monthTabs[i], (skipped.get(monthTabs[i]) ?? 0) + 1);
+        continue;
+      }
+      transactions.push({
+        type: parseType(row[TYPE_COLUMN]),
+        date,
+        amount,
+        particulars: String(row[1] ?? ''),
+        mode: String(row[3] ?? ''),
+        bankAccount: String(row[4] ?? ''),
+      });
+    }
+  });
+  return { transactions, skipped };
+}
+
+// ---- monthly balances ----
+
+async function readLedger(id: string) {
+  await ensureBankTab(id);
+  const tabs = await listTabs(id);
+  const [bankAccounts, { transactions, skipped }, storedRows] = await Promise.all([
+    readBankAccounts(id),
+    readTransactions(id, tabs),
+    tabs.has(BALANCE_TAB) ? readRows(id, [BALANCE_TAB], 'A2:D').then(([rows]) => rows) : [],
+  ]);
+
+  const stored: StoredBalance[] = storedRows.flatMap((row, i) => {
+    const month = parseMonthTab(String(row[0] ?? ''));
+    const account = String(row[1] ?? '').trim();
+    if (!month || !account) return [];
+    return [{ month, account, opening: parseAmount(row[2]), closing: parseAmount(row[3]), rowIndex: i + 1 }];
+  });
+
+  // Accounts since removed from "Bank Accounts" keep their history.
+  const accounts = new Set([
+    CASH,
+    ...bankAccounts.map((a) => a.label),
+    ...transactions.map((t) => t.bankAccount),
+    ...stored.map((row) => row.account),
+  ]);
+  accounts.delete('');
+  const ledger: Ledger = {
+    accounts: [...accounts],
+    baseline: new Map(bankAccounts.map((a) => [a.label, a.openingBalance])),
+    transactions,
+    stored,
+  };
+  return { ledger, tabs, skipped };
+}
+
+/** Changes existing rows in place and appends missing ones, so nothing else in the tab is touched. */
+async function writeBalances(id: string, tabs: Map<string, number>, ledger: Ledger, overrides?: Overrides) {
+  const { rows } = computeBalances(ledger, overrides);
+  const sheetId = tabs.get(BALANCE_TAB) ?? BALANCE_TAB_ID;
+  const requests: object[] = tabs.has(BALANCE_TAB) ? [] : createTab(sheetId, BALANCE_TAB, BALANCE_HEADERS);
+
+  for (const row of rows) {
+    const old = ledger.stored.find((s) => s.month === row.month && s.account === row.account);
+    const amounts = [amountCell(row.opening), amountCell(row.closing)];
+    if (!old) {
+      requests.push(appendRow(sheetId, [text(monthTabName(`${row.month}-01`)), text(row.account), ...amounts]));
+    } else if (old.opening !== row.opening || old.closing !== row.closing) {
+      requests.push({
+        updateCells: {
+          start: { sheetId, rowIndex: old.rowIndex, columnIndex: 2 },
+          rows: [{ values: amounts }],
+          fields: 'userEnteredValue,userEnteredFormat.numberFormat',
+        },
+      });
+    }
+  }
+  if (requests.length > 0) await batchUpdate(id, requests);
+}
+
+// One sync at a time, or two of them would both append the same missing row.
+let syncQueue: Promise<unknown> = Promise.resolve();
+
+/** Re-reads the sheet and brings "Monthly Balances" up to date. */
+function syncBalances(id: string, overrides?: Overrides) {
+  const run = syncQueue.then(async () => {
+    const data = await readLedger(id);
+    let syncError: unknown;
+    try {
+      await writeBalances(id, data.tabs, data.ledger, overrides);
+    } catch (error) {
+      syncError = error;
+    }
+    return { ...data, syncError };
+  });
+  syncQueue = run.catch(() => {});
+  return run;
+}
+
+export interface MonthStart {
+  /** No transactions yet, so the starting balances can still be confirmed */
+  isNew: boolean;
+  balances: { account: string; opening: number }[];
+}
+
+export function fetchMonthStart(date: string): Promise<MonthStart> {
+  return withSpreadsheet(async (id) => {
+    const { ledger } = await readLedger(id);
+    const month = date.slice(0, 7);
+    const { openingOf } = computeBalances(ledger);
+    return {
+      isNew: !ledger.transactions.some((t) => t.date.startsWith(month)),
+      balances: ledger.accounts.map((account) => ({ account, opening: openingOf(month, account) })),
+    };
+  });
+}
 
 /** Tabs made before the Type column existed need its header in F1. */
 async function typeHeaderRequests(id: string, tab: string, sheetId: number): Promise<object[]> {
@@ -199,8 +359,14 @@ async function typeHeaderRequests(id: string, tab: string, sheetId: number): Pro
   return String(rows[0]?.[0] ?? '').trim() ? [] : [writeHeaders(sheetId, TYPE_COLUMN, ['Type'])];
 }
 
-export function addTransaction(transaction: Transaction): Promise<void> {
+/** `openings` is given for the first entry of a month and is saved before the transaction. */
+export function addTransaction(transaction: Transaction, openings?: Record<string, number>): Promise<void> {
   return withSpreadsheet(async (id) => {
+    if (openings) {
+      const { syncError } = await syncBalances(id, { month: transaction.date.slice(0, 7), openings });
+      if (syncError) throw syncError;
+    }
+
     const tab = monthTabName(transaction.date);
     const row = [
       dateCell(transaction.date),
@@ -230,50 +396,38 @@ export function addTransaction(transaction: Transaction): Promise<void> {
       if (!(error instanceof ApiError && error.status === 400)) throw error;
       await write();
     }
+
+    // The entry is saved. Reporting a failure now would invite a duplicate;
+    // the next refresh of History syncs the balances.
+    await syncBalances(id).catch(() => {});
   });
 }
 
-/** Rows saved before the Type column existed are expenses, as is anything unrecognised. */
-function parseType(cell: unknown): TransactionType {
-  const value = String(cell ?? '').trim().toLowerCase();
-  return TRANSACTION_TYPES.find((type) => type.toLowerCase() === value) ?? 'Expense';
-}
-
-export interface TransactionResult {
+export interface HistoryResult {
   transactions: Transaction[];
   /** Rows with an unreadable date or amount (usually hand edits). */
   skipped: number;
+  balances: AccountSummary[];
+  /** Set when "Monthly Balances" could not be updated */
+  syncFailed: boolean;
 }
 
-export function fetchTransactions(range: DateRange): Promise<TransactionResult> {
+export function fetchHistory(range: DateRange): Promise<HistoryResult> {
   return withSpreadsheet(async (id) => {
-    const existing = await listTabs(id);
-    const tabs = monthTabsInRange(range).filter((tab) => existing.has(tab));
-    const result: TransactionResult = { transactions: [], skipped: 0 };
-    if (tabs.length === 0) return result;
-
-    for (const rows of await readRows(id, tabs, 'A2:F')) {
-      for (const row of rows) {
-        if (row.every((cell) => String(cell ?? '').trim() === '')) continue;
-        const date = parseCellDate(row[0]);
-        const rawAmount = typeof row[2] === 'number' ? row[2] : String(row[2] ?? '').replace(/[₹,\s]/g, '');
-        const amount = rawAmount === '' ? NaN : Number(rawAmount);
-        if (!date || !Number.isFinite(amount)) {
-          result.skipped += 1;
-          continue;
-        }
-        if (date < range.start || date > range.end) continue;
-        result.transactions.push({
-          type: parseType(row[TYPE_COLUMN]),
-          date,
-          amount,
-          particulars: String(row[1] ?? ''),
-          mode: String(row[3] ?? ''),
-          bankAccount: String(row[4] ?? ''),
-        });
-      }
+    const { ledger, skipped, syncError } = await syncBalances(id);
+    const [first, last] = [range.start.slice(0, 7), range.end.slice(0, 7)];
+    let unreadable = 0;
+    for (const [tab, count] of skipped) {
+      const month = parseMonthTab(tab)!;
+      if (month >= first && month <= last) unreadable += count;
     }
-    result.transactions.sort((a, b) => b.date.localeCompare(a.date));
-    return result;
+    return {
+      transactions: ledger.transactions
+        .filter((t) => t.date >= range.start && t.date <= range.end)
+        .sort((a, b) => b.date.localeCompare(a.date)),
+      skipped: unreadable,
+      balances: summarizeAccounts(ledger, range),
+      syncFailed: syncError !== undefined,
+    };
   });
 }

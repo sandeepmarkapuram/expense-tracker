@@ -31,6 +31,13 @@ export function monthTabName(iso: string): string {
   return `${MONTHS[m - 1]}'${pad(y % 100)}`;
 }
 
+/** "Jan'27" -> "2027-01"; null for any other tab or cell text. */
+export function parseMonthTab(name: string): string | null {
+  const match = /^([A-Z][a-z]{2})'(\d{2})$/.exec(name.trim());
+  const month = match ? MONTHS.indexOf(match[1]) + 1 : 0;
+  return match && month ? `20${match[2]}-${pad(month)}` : null;
+}
+
 /** Every monthly tab name a range touches, oldest first. */
 export function monthTabsInRange({ start, end }: DateRange): string[] {
   const tabs: string[] = [];

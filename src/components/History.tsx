@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Download, Eye, LoaderCircle, RefreshCw } from 'lucide-react';
-import { fetchTransactions, type TransactionResult } from '../google/sheets';
+import { fetchHistory, type HistoryResult } from '../google/sheets';
 import { refreshOnTap } from '../google/auth';
 import { currentMonth, currentWeek, formatDate, isValidDate, MAX_DATE, MIN_DATE } from '../lib/dates';
 import { errorMessage, formatINR, summarize } from '../lib/format';
 import { buildReport, reportFileName, type Report } from '../lib/pdf';
 import PdfModal from './PdfModal';
+import AccountBalances from './AccountBalances';
 import { TRANSACTION_TYPES, type TransactionType } from '../types';
 
 const FILTERS = [
@@ -27,7 +28,7 @@ export default function History({ userName, reloadKey }: { userName: string; rel
   const [filter, setFilter] = useState<Filter>('week');
   const [typeFilter, setTypeFilter] = useState<(typeof TYPE_FILTERS)[number]>('All');
   const [custom, setCustom] = useState(currentMonth);
-  const [result, setResult] = useState<TransactionResult | null>(null);
+  const [result, setResult] = useState<HistoryResult | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [preview, setPreview] = useState<{ url: string; fileName: string } | null>(null);
@@ -45,7 +46,7 @@ export default function History({ userName, reloadKey }: { userName: string; rel
     if (rangeError) return setLoading(false);
     setLoading(true);
     try {
-      const data = await fetchTransactions({ start, end });
+      const data = await fetchHistory({ start, end });
       // Ignore answers for a filter the user has already left.
       if (request === latestRequest.current) setResult(data);
     } catch (e) {
@@ -84,6 +85,7 @@ export default function History({ userName, reloadKey }: { userName: string; rel
     typeFilter,
     transactions,
     summary,
+    balances: result?.balances ?? [],
   };
 
   const makePdf = async (action: 'view' | 'download') => {
@@ -174,6 +176,13 @@ export default function History({ userName, reloadKey }: { userName: string; rel
           ))}
         </dl>
       </section>
+
+      {result && <AccountBalances balances={result.balances} />}
+      {result?.syncFailed && (
+        <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">
+          The "Monthly Balances" tab could not be updated. Tap refresh to try again.
+        </p>
+      )}
 
       <div className="grid grid-cols-2 gap-2">
         <button type="button" className="btn-secondary" disabled={!result || pdfBusy} onClick={() => makePdf('view')}>

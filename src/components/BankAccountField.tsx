@@ -18,6 +18,7 @@ export default function BankAccountField({ accounts, loadError, onRetry, value, 
   const [adding, setAdding] = useState(false);
   const [bankName, setBankName] = useState('');
   const [last4, setLast4] = useState('');
+  const [opening, setOpening] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -25,6 +26,7 @@ export default function BankAccountField({ accounts, loadError, onRetry, value, 
     setAdding(false);
     setBankName('');
     setLast4('');
+    setOpening('');
     setError('');
   };
 
@@ -33,11 +35,13 @@ export default function BankAccountField({ accounts, loadError, onRetry, value, 
     const name = bankName.trim();
     if (!name) return setError('Enter the bank name.');
     if (!/^\d{4}$/.test(last4)) return setError('Enter exactly 4 digits.');
+    const openingBalance = Math.round(Number(opening) * 100) / 100;
+    if (!Number.isFinite(openingBalance)) return setError('Enter a valid opening balance.');
     refreshOnTap();
     setBusy(true);
     setError('');
     try {
-      onAdded(await addBankAccount(name, last4));
+      onAdded(await addBankAccount(name, last4, openingBalance));
       close();
     } catch (e) {
       setError(errorMessage(e));
@@ -109,6 +113,18 @@ export default function BankAccountField({ accounts, loadError, onRetry, value, 
             value={last4}
             onChange={(e) => setLast4(e.target.value.replace(/\D/g, '').slice(0, 4))}
             onKeyDown={saveOnEnter}
+          />
+          <input
+            className="field"
+            type="number"
+            inputMode="decimal"
+            step="0.01"
+            placeholder="Opening Balance (optional)"
+            aria-label="Opening Balance (optional)"
+            value={opening}
+            onChange={(e) => setOpening(e.target.value)}
+            onKeyDown={saveOnEnter}
+            onWheel={(e) => e.currentTarget.blur()}
           />
           {error && (
             <p role="alert" className="text-sm text-red-700">

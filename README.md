@@ -24,7 +24,8 @@ Import the repository, add the `VITE_GOOGLE_CLIENT_ID` environment variable, and
 ## How data is stored
 
 - Spreadsheet: `Expense Tracker - <Your Name>`
-- `Bank Accounts` tab: Bank Name, Last 4 Digits, Display Label
+- `Bank Accounts` tab: Bank Name, Last 4 Digits, Display Label, Opening Balance (starting balance before the first tracked month; empty means 0)
+- `Monthly Balances` tab: Month, Account, Opening Balance, Closing Balance. Closing = Opening + Deposits - Expenses - Withdrawals, and withdrawals are added to `Cash`. It is updated after each entry and whenever History loads. An opening that matches the previous month's closing follows later changes; one you changed stays as it is. To correct a month that has already started, edit its Opening Balance here.
 - One tab per month (`Dec'26`, `Jan'27`, …): Date, Particulars, Amount, Mode, Bank Account, Type (`Expense`, `Deposit` or `Withdraw`). Older tabs get the Type header on their next save, and rows with an empty Type count as expenses.
 
 The app asks for the `drive.file` scope, so it can only see files it created itself.
