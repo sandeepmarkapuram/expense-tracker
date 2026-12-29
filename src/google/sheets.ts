@@ -281,6 +281,21 @@ async function readTransactions(id: string, tabs: Map<string, number>) {
   return { transactions, skipped };
 }
 
+/** Tabs made by earlier versions lack the Type (F1) and/or Spent By (G1) headers. */
+async function addMissingHeaders(id: string, tabs: Map<string, number>, names: string[]) {
+  const monthTabs = names.filter((tab) => tabs.has(tab) && parseMonthTab(tab));
+  if (monthTabs.length === 0) return;
+  const headerRows = await readRows(id, monthTabs, 'A1:G1');
+  const requests = monthTabs.flatMap((tab, i) =>
+    ['Type', 'Spent By'].flatMap((title) => {
+      const column = MONTH_HEADERS.indexOf(title);
+      if (String(headerRows[i][0]?.[column] ?? '').trim()) return [];
+      return [writeHeaders(tabs.get(tab)!, column, [title])];
+    }),
+  );
+  if (requests.length > 0) await batchUpdate(id, requests);
+}
+
 // ---- monthly balances ----
 
 async function readLedger(id: string) {
@@ -377,15 +392,6 @@ export function fetchMonthStart(date: string): Promise<MonthStart> {
   });
 }
 
-/** Tabs made by earlier versions lack the Type (F1) and/or Spent By (G1) headers. */
-async function headerRequests(id: string, tab: string, sheetId: number): Promise<object[]> {
-  const [rows] = await readRows(id, [tab], 'A1:G1');
-  return ['Type', 'Spent By'].flatMap((title) => {
-    const column = MONTH_HEADERS.indexOf(title);
-    return String(rows[0]?.[column] ?? '').trim() ? [] : [writeHeaders(sheetId, column, [title])];
-  });
-}
-
 /** `openings` is given for the first entry of a month and is saved before the transaction. */
 export function addTransaction(transaction: Transaction, openings?: Record<string, number>): Promise<void> {
   return withSpreadsheet(async (id) => {
@@ -406,9 +412,11 @@ export function addTransaction(transaction: Transaction, openings?: Record<strin
     ];
 
     const write = async () => {
-      const existing = (await listTabs(id)).get(tab);
+      const tabs = await listTabs(id);
+      const existing = tabs.get(tab);
       if (existing !== undefined) {
-        await batchUpdate(id, [...(await headerRequests(id, tab, existing)), appendRow(existing, row)]);
+        await addMissingHeaders(id, tabs, [tab]);
+        await batchUpdate(id, [appendRow(existing, row)]);
         return;
       }
       // Tab, headers and first row go in one atomic request. The id is derived
@@ -442,7 +450,9 @@ export interface HistoryResult {
 
 export function fetchHistory(range: DateRange): Promise<HistoryResult> {
   return withSpreadsheet(async (id) => {
-    const { ledger, skipped, syncError } = await syncBalances(id);
+    const { ledger, tabs, skipped, syncError } = await syncBalances(id);
+    // Cosmetic: rows are read by position, so a failure here must not hide History.
+    await addMissingHeaders(id, tabs, [...tabs.keys()]).catch(() => {});
     const [first, last] = [range.start.slice(0, 7), range.end.slice(0, 7)];
     let unreadable = 0;
     for (const [tab, count] of skipped) {
