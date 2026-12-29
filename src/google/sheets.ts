@@ -1,0 +1,262 @@
+import type { BankAccount, Expense } from '../types';
+import { monthTabName, monthTabsInRange, parseCellDate, toSerial, type DateRange } from '../lib/dates';
+import { ApiError, googleFetch } from './api';
+import { getAuthState, saveSpreadsheetId } from './auth';
+
+const DRIVE = 'https://www.googleapis.com/drive/v3/files';
+const SHEETS = 'https://sheets.googleapis.com/v4/spreadsheets';
+const SPREADSHEET_MIME = 'application/vnd.google-apps.spreadsheet';
+
+const BANK_TAB = 'Bank Accounts';
+const BANK_TAB_ID = 1;
+const BANK_HEADERS = ['Bank Name', 'Last 4 Digits', 'Display Label'];
+const EXPENSE_HEADERS = ['Date', 'Particulars', 'Amount', 'Mode', 'Bank Account'];
+
+// ---- cell helpers: typed values, so user text is never parsed as a formula ----
+
+const text = (value: string) => ({ userEnteredValue: { stringValue: value } });
+const header = (value: string) => ({ ...text(value), userEnteredFormat: { textFormat: { bold: true } } });
+const dateCell = (iso: string) => ({
+  userEnteredValue: { numberValue: toSerial(iso) },
+  userEnteredFormat: { numberFormat: { type: 'DATE', pattern: 'dd-mmm-yyyy' } },
+});
+const amountCell = (amount: number) => ({
+  userEnteredValue: { numberValue: amount },
+  userEnteredFormat: { numberFormat: { type: 'NUMBER', pattern: '#,##0.00' } },
+});
+
+const appendRow = (sheetId: number, values: object[]) => ({
+  appendCells: { sheetId, rows: [{ values }], fields: 'userEnteredValue,userEnteredFormat.numberFormat' },
+});
+
+/** Requests that create a tab together with its header row. */
+const createTab = (sheetId: number, title: string, headers: string[]) => [
+  { addSheet: { properties: { sheetId, title, gridProperties: { frozenRowCount: 1 } } } },
+  {
+    updateCells: {
+      start: { sheetId, rowIndex: 0, columnIndex: 0 },
+      rows: [{ values: headers.map(header) }],
+      fields: 'userEnteredValue,userEnteredFormat.textFormat',
+    },
+  },
+];
+
+const batchUpdate = (id: string, requests: object[]) => googleFetch(`${SHEETS}/${id}:batchUpdate`, { requests });
+
+/** A1 range for a whole tab; apostrophes (Jan'27) must be doubled. */
+const a1 = (tab: string, cells: string) => `'${tab.replace(/'/g, "''")}'!${cells}`;
+
+async function listTabs(id: string): Promise<Map<string, number>> {
+  const data = await googleFetch<{ sheets?: { properties: { sheetId: number; title: string } }[] }>(
+    `${SHEETS}/${id}?fields=sheets.properties(sheetId,title)`,
+  );
+  return new Map((data.sheets ?? []).map((s) => [s.properties.title, s.properties.sheetId]));
+}
+
+// ---- locating / creating the spreadsheet ----
+
+async function stillExists(id: string): Promise<boolean> {
+  try {
+    const file = await googleFetch<{ trashed?: boolean }>(`${DRIVE}/${encodeURIComponent(id)}?fields=id,trashed`);
+    return !file.trashed;
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return false;
+    throw error; // Offline etc. must not lead to a second spreadsheet.
+  }
+}
+
+async function findSpreadsheet(name: string): Promise<string | undefined> {
+  const escaped = name.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+  const params = new URLSearchParams({
+    q: `name = '${escaped}' and mimeType = '${SPREADSHEET_MIME}' and trashed = false`,
+    fields: 'files(id)',
+    orderBy: 'createdTime',
+    spaces: 'drive',
+  });
+  const data = await googleFetch<{ files?: { id: string }[] }>(`${DRIVE}?${params}`);
+  return data.files?.[0]?.id;
+}
+
+async function createSpreadsheet(name: string): Promise<string> {
+  const data = await googleFetch<{ spreadsheetId: string }>(SHEETS, {
+    properties: { title: name },
+    sheets: [
+      {
+        properties: { sheetId: BANK_TAB_ID, title: BANK_TAB, gridProperties: { frozenRowCount: 1 } },
+        data: [{ startRow: 0, startColumn: 0, rowData: [{ values: BANK_HEADERS.map(header) }] }],
+      },
+    ],
+  });
+  return data.spreadsheetId;
+}
+
+async function locateSpreadsheet(): Promise<string> {
+  const { session } = getAuthState();
+  if (!session) throw new Error('You are signed out.');
+  const { sub, name } = session.profile;
+
+  if (session.spreadsheetId && (await stillExists(session.spreadsheetId))) return session.spreadsheetId;
+
+  const title = `Expense Tracker - ${name}`;
+  const id = (await findSpreadsheet(title)) ?? (await createSpreadsheet(title));
+  saveSpreadsheetId(sub, id);
+  return id;
+}
+
+let ready: { sub: string; promise: Promise<string> } | null = null;
+
+/** Verified once per app load; concurrent callers share the same lookup. */
+export function getSpreadsheetId(): Promise<string> {
+  const sub = getAuthState().session?.profile.sub ?? '';
+  if (ready?.sub !== sub) {
+    const promise = locateSpreadsheet();
+    ready = { sub, promise };
+    promise.catch(() => {
+      if (ready?.promise === promise) ready = null;
+    });
+  }
+  return ready.promise;
+}
+
+export function resetSpreadsheetCache() {
+  ready = null;
+}
+
+/** Runs an operation, re-locating the spreadsheet if it was deleted while the app was open. */
+async function withSpreadsheet<T>(operation: (id: string) => Promise<T>): Promise<T> {
+  try {
+    return await operation(await getSpreadsheetId());
+  } catch (error) {
+    if (!(error instanceof ApiError && error.status === 404)) throw error;
+    resetSpreadsheetCache();
+    return operation(await getSpreadsheetId());
+  }
+}
+
+async function readRows(id: string, tabs: string[], cells: string): Promise<unknown[][][]> {
+  const params = new URLSearchParams({
+    valueRenderOption: 'UNFORMATTED_VALUE',
+    dateTimeRenderOption: 'SERIAL_NUMBER',
+  });
+  tabs.forEach((tab) => params.append('ranges', a1(tab, cells)));
+  const data = await googleFetch<{ valueRanges?: { values?: unknown[][] }[] }>(
+    `${SHEETS}/${id}/values:batchGet?${params}`,
+  );
+  return tabs.map((_, i) => data.valueRanges?.[i]?.values ?? []);
+}
+
+// ---- bank accounts ----
+
+export const bankLabel = (bankName: string, last4: string) => `${bankName} •••• ${last4}`;
+
+async function ensureBankTab(id: string): Promise<number> {
+  const existing = (await listTabs(id)).get(BANK_TAB);
+  if (existing !== undefined) return existing;
+  await batchUpdate(id, createTab(BANK_TAB_ID, BANK_TAB, BANK_HEADERS));
+  return BANK_TAB_ID;
+}
+
+async function readBankAccounts(id: string): Promise<BankAccount[]> {
+  const [rows] = await readRows(id, [BANK_TAB], 'A2:C');
+  return rows.flatMap((row) => {
+    const bankName = String(row[0] ?? '').trim();
+    if (!bankName) return [];
+    // A hand-typed 0042 arrives as the number 42.
+    const last4 = String(row[1] ?? '').trim().padStart(4, '0');
+    return [{ bankName, last4, label: String(row[2] ?? '').trim() || bankLabel(bankName, last4) }];
+  });
+}
+
+export function listBankAccounts(): Promise<BankAccount[]> {
+  return withSpreadsheet(async (id) => {
+    await ensureBankTab(id);
+    return readBankAccounts(id);
+  });
+}
+
+/** Adds the account unless the same bank + digits is already listed. */
+export function addBankAccount(bankName: string, last4: string): Promise<BankAccount> {
+  return withSpreadsheet(async (id) => {
+    const sheetId = await ensureBankTab(id);
+    const existing = (await readBankAccounts(id)).find(
+      (a) => a.last4 === last4 && a.bankName.toLowerCase() === bankName.toLowerCase(),
+    );
+    if (existing) return existing;
+    const account = { bankName, last4, label: bankLabel(bankName, last4) };
+    await batchUpdate(id, [appendRow(sheetId, [text(bankName), text(last4), text(account.label)])]);
+    return account;
+  });
+}
+
+// ---- expenses ----
+
+export function addExpense(expense: Expense): Promise<void> {
+  return withSpreadsheet(async (id) => {
+    const tab = monthTabName(expense.date);
+    const row = [
+      dateCell(expense.date),
+      text(expense.particulars),
+      amountCell(expense.amount),
+      text(expense.mode),
+      text(expense.bankAccount),
+    ];
+
+    const write = async () => {
+      const existing = (await listTabs(id)).get(tab);
+      if (existing !== undefined) {
+        await batchUpdate(id, [appendRow(existing, row)]);
+        return;
+      }
+      // Tab, headers and first row go in one atomic request. The id is derived
+      // from the month (Jan 2027 -> 202701).
+      const sheetId = Number(expense.date.slice(0, 4) + expense.date.slice(5, 7));
+      await batchUpdate(id, [...createTab(sheetId, tab, EXPENSE_HEADERS), appendRow(sheetId, row)]);
+    };
+
+    try {
+      await write();
+    } catch (error) {
+      // Another device may have created the tab in between; look again once.
+      if (!(error instanceof ApiError && error.status === 400)) throw error;
+      await write();
+    }
+  });
+}
+
+export interface ExpenseResult {
+  expenses: Expense[];
+  /** Rows with an unreadable date or amount (usually hand edits). */
+  skipped: number;
+}
+
+export function fetchExpenses(range: DateRange): Promise<ExpenseResult> {
+  return withSpreadsheet(async (id) => {
+    const existing = await listTabs(id);
+    const tabs = monthTabsInRange(range).filter((tab) => existing.has(tab));
+    const result: ExpenseResult = { expenses: [], skipped: 0 };
+    if (tabs.length === 0) return result;
+
+    for (const rows of await readRows(id, tabs, 'A2:E')) {
+      for (const row of rows) {
+        if (row.every((cell) => String(cell ?? '').trim() === '')) continue;
+        const date = parseCellDate(row[0]);
+        const rawAmount = typeof row[2] === 'number' ? row[2] : String(row[2] ?? '').replace(/[₹,\s]/g, '');
+        const amount = rawAmount === '' ? NaN : Number(rawAmount);
+        if (!date || !Number.isFinite(amount)) {
+          result.skipped += 1;
+          continue;
+        }
+        if (date < range.start || date > range.end) continue;
+        result.expenses.push({
+          date,
+          amount,
+          particulars: String(row[1] ?? ''),
+          mode: String(row[3] ?? ''),
+          bankAccount: String(row[4] ?? ''),
+        });
+      }
+    }
+    result.expenses.sort((a, b) => b.date.localeCompare(a.date));
+    return result;
+  });
+}
