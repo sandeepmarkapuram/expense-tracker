@@ -1,50 +1,83 @@
-import type { Expense } from '../types';
+import type { Transaction, TransactionType } from '../types';
 import { formatDate, type DateRange } from './dates';
-import { formatNumber, sumAmounts } from './format';
+import { formatNumber, sumAmounts, type summarize } from './format';
 
 export interface Report {
   title: string;
   range: DateRange;
   userName: string;
-  expenses: Expense[];
+  typeFilter: TransactionType | 'All';
+  /** Rows for the table, already narrowed by typeFilter. */
+  transactions: Transaction[];
+  /** Totals for the whole period, whatever the type filter. */
+  summary: ReturnType<typeof summarize>;
 }
 
-export const reportFileName = ({ range }: Report) => `expenses_${range.start}_to_${range.end}.pdf`;
+const TYPE_COLORS: Record<TransactionType, [number, number, number]> = {
+  Expense: [190, 18, 60],
+  Deposit: [4, 120, 87],
+  Withdraw: [180, 83, 9],
+};
+
+export const reportFileName = ({ range, typeFilter }: Report) =>
+  `${typeFilter === 'All' ? 'transactions' : typeFilter.toLowerCase()}_${range.start}_to_${range.end}.pdf`;
 
 /** The PDF libraries are loaded only when first needed. */
 export async function buildReport(report: Report) {
   const [{ jsPDF }, { default: autoTable }] = await Promise.all([import('jspdf'), import('jspdf-autotable')]);
   const doc = new jsPDF();
-  const total = formatNumber(sumAmounts(report.expenses));
+  const { summary, typeFilter, transactions } = report;
 
   // The built-in PDF fonts have no ₹ glyph, so amounts are labelled "Rs.".
   doc.setFontSize(16);
-  doc.text(`Expense Report - ${report.title}`, 14, 18);
+  doc.text(`Transaction Report - ${report.title}`, 14, 18);
   doc.setFontSize(10);
   doc.text(`${report.userName}`, 14, 26);
   doc.text(`${formatDate(report.range.start)} to ${formatDate(report.range.end)}`, 14, 32);
-  doc.text(`Total spent: Rs. ${total}  (${report.expenses.length} expenses)`, 14, 38);
 
   autoTable(doc, {
-    startY: 44,
-    head: [['Date', 'Particulars', 'Mode', 'Bank Account', 'Amount (Rs.)']],
-    body: [...report.expenses]
+    startY: 37,
+    head: [['Total Expenses', 'Total Deposits', 'Total Withdrawals', 'Net Flow (Deposits - Expenses)']],
+    body: [
+      [summary.expenses, summary.deposits, summary.withdrawals, summary.netFlow].map((v) => `Rs. ${formatNumber(v)}`),
+    ],
+    theme: 'grid',
+    styles: { fontSize: 9, halign: 'center' },
+    headStyles: { fillColor: [241, 245, 249], textColor: [51, 65, 85] },
+    bodyStyles: { fontStyle: 'bold' },
+  });
+
+  const summaryBottom = (doc as typeof doc & { lastAutoTable: { finalY: number } }).lastAutoTable.finalY;
+  const count = `${transactions.length} ${transactions.length === 1 ? 'entry' : 'entries'}`;
+  doc.text(`Type: ${typeFilter}  (${count})`, 14, summaryBottom + 8);
+
+  // A total across mixed types means nothing, so only a single-type table gets one.
+  const total = formatNumber(sumAmounts(transactions));
+
+  autoTable(doc, {
+    startY: summaryBottom + 12,
+    head: [['Date', 'Particulars', 'Type', 'Mode', 'Bank Account', 'Amount (Rs.)']],
+    body: [...transactions]
       .reverse()
-      .map((e) => [
-        formatDate(e.date),
-        e.particulars,
-        e.mode,
-        e.bankAccount.replaceAll('•', '*'),
-        formatNumber(e.amount),
+      .map((t) => [
+        formatDate(t.date),
+        t.particulars,
+        t.type,
+        t.mode,
+        t.bankAccount.replaceAll('•', '*'),
+        formatNumber(t.amount),
       ]),
-    foot: [['', 'Total', '', '', total]],
+    foot: typeFilter === 'All' ? undefined : [['', 'Total', '', '', '', total]],
     showFoot: 'lastPage',
     styles: { fontSize: 9, overflow: 'linebreak' },
-    headStyles: { fillColor: [4, 120, 87] },
-    footStyles: { fillColor: [236, 253, 245], textColor: [6, 78, 59] },
-    columnStyles: { 0: { cellWidth: 26 }, 4: { halign: 'right' } },
+    headStyles: { fillColor: [51, 65, 85] },
+    footStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42] },
+    columnStyles: { 0: { cellWidth: 24 }, 5: { halign: 'right' } },
     didParseCell: (data) => {
-      if (data.column.index === 4) data.cell.styles.halign = 'right';
+      if (data.column.index === 5) data.cell.styles.halign = 'right';
+      if (data.section === 'body' && (data.column.index === 2 || data.column.index === 5)) {
+        data.cell.styles.textColor = TYPE_COLORS[transactions[transactions.length - 1 - data.row.index].type];
+      }
     },
   });
 

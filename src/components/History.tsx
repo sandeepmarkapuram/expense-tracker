@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Download, Eye, LoaderCircle, RefreshCw } from 'lucide-react';
-import { fetchExpenses, type ExpenseResult } from '../google/sheets';
+import { fetchTransactions, type TransactionResult } from '../google/sheets';
 import { refreshOnTap } from '../google/auth';
 import { currentMonth, currentWeek, formatDate, isValidDate, MAX_DATE, MIN_DATE } from '../lib/dates';
-import { errorMessage, formatINR, sumAmounts } from '../lib/format';
+import { errorMessage, formatINR, summarize } from '../lib/format';
 import { buildReport, reportFileName, type Report } from '../lib/pdf';
 import PdfModal from './PdfModal';
+import { TRANSACTION_TYPES, type TransactionType } from '../types';
 
 const FILTERS = [
   { id: 'week', label: 'Weekly' },
@@ -14,10 +15,19 @@ const FILTERS = [
 ] as const;
 type Filter = (typeof FILTERS)[number]['id'];
 
+const TYPE_FILTERS = ['All', ...TRANSACTION_TYPES] as const;
+
+const TYPE_STYLES: Record<TransactionType, { amount: string; badge: string }> = {
+  Expense: { amount: 'text-rose-700', badge: 'bg-rose-100 text-rose-800' },
+  Deposit: { amount: 'text-emerald-700', badge: 'bg-emerald-100 text-emerald-800' },
+  Withdraw: { amount: 'text-amber-700', badge: 'bg-amber-100 text-amber-800' },
+};
+
 export default function History({ userName, reloadKey }: { userName: string; reloadKey: number }) {
   const [filter, setFilter] = useState<Filter>('week');
+  const [typeFilter, setTypeFilter] = useState<(typeof TYPE_FILTERS)[number]>('All');
   const [custom, setCustom] = useState(currentMonth);
-  const [result, setResult] = useState<ExpenseResult | null>(null);
+  const [result, setResult] = useState<TransactionResult | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [preview, setPreview] = useState<{ url: string; fileName: string } | null>(null);
@@ -35,7 +45,7 @@ export default function History({ userName, reloadKey }: { userName: string; rel
     if (rangeError) return setLoading(false);
     setLoading(true);
     try {
-      const data = await fetchExpenses({ start, end });
+      const data = await fetchTransactions({ start, end });
       // Ignore answers for a filter the user has already left.
       if (request === latestRequest.current) setResult(data);
     } catch (e) {
@@ -57,12 +67,23 @@ export default function History({ userName, reloadKey }: { userName: string; rel
     };
   }, [preview]);
 
-  const expenses = result?.expenses ?? [];
+  const all = result?.transactions ?? [];
+  // The type filter narrows the list only; the summary always covers the whole period.
+  const transactions = typeFilter === 'All' ? all : all.filter((t) => t.type === typeFilter);
+  const summary = summarize(all);
+  const stats = [
+    { label: 'Total Expenses', value: summary.expenses, color: TYPE_STYLES.Expense.amount },
+    { label: 'Total Deposits', value: summary.deposits, color: TYPE_STYLES.Deposit.amount },
+    { label: 'Total Withdrawals', value: summary.withdrawals, color: TYPE_STYLES.Withdraw.amount },
+    { label: 'Net Flow', value: summary.netFlow, color: summary.netFlow < 0 ? 'text-rose-700' : 'text-emerald-700' },
+  ];
   const report: Report = {
     title: filter === 'week' ? 'Weekly' : filter === 'month' ? 'Monthly' : 'Custom Range',
     range: { start, end },
     userName,
-    expenses,
+    typeFilter,
+    transactions,
+    summary,
   };
 
   const makePdf = async (action: 'view' | 'download') => {
@@ -115,13 +136,27 @@ export default function History({ userName, reloadKey }: { userName: string; rel
         </div>
       )}
 
-      <section className="rounded-2xl bg-emerald-700 p-5 text-white">
-        <div className="flex items-start justify-between">
-          <p className="text-sm text-emerald-100">Total spent</p>
+      <div role="group" aria-label="Type" className="grid grid-cols-4 gap-1">
+        {TYPE_FILTERS.map((t) => (
+          <button
+            key={t}
+            type="button"
+            aria-pressed={typeFilter === t}
+            className={`h-9 rounded-full border text-sm font-semibold ${typeFilter === t ? 'border-slate-800 bg-slate-800 text-white' : 'border-slate-300 bg-white text-slate-600'}`}
+            onClick={() => setTypeFilter(t)}
+          >
+            {t}
+          </button>
+        ))}
+      </div>
+
+      <section className="rounded-2xl border border-slate-200 bg-white p-4">
+        <div className="flex items-center justify-between gap-3">
+          <p className="text-sm text-slate-500">{!rangeError && `${formatDate(start)} – ${formatDate(end)}`}</p>
           <button
             type="button"
             aria-label="Refresh"
-            className="-m-2 p-2"
+            className="-m-2 p-2 text-slate-600"
             onClick={() => {
               refreshOnTap();
               load();
@@ -130,14 +165,14 @@ export default function History({ userName, reloadKey }: { userName: string; rel
             <RefreshCw size={18} />
           </button>
         </div>
-        <p data-testid="total" className="text-3xl font-bold break-words">
-          {result ? formatINR(sumAmounts(expenses)) : '—'}
-        </p>
-        {!rangeError && (
-          <p className="mt-1 text-sm text-emerald-100">
-            {formatDate(start)} – {formatDate(end)}
-          </p>
-        )}
+        <dl className="mt-3 grid grid-cols-2 gap-3">
+          {stats.map((stat) => (
+            <div key={stat.label} className="min-w-0">
+              <dt className="text-xs text-slate-500">{stat.label}</dt>
+              <dd className={`text-lg font-bold break-words ${stat.color}`}>{result ? formatINR(stat.value) : '—'}</dd>
+            </div>
+          ))}
+        </dl>
       </section>
 
       <div className="grid grid-cols-2 gap-2">
@@ -162,19 +197,22 @@ export default function History({ userName, reloadKey }: { userName: string; rel
 
       {loading ? (
         <LoaderCircle className="mx-auto animate-spin text-emerald-700" aria-label="Loading" />
-      ) : result && expenses.length === 0 ? (
-        <p className="py-8 text-center text-slate-500">No expenses in this period.</p>
+      ) : result && transactions.length === 0 ? (
+        <p className="py-8 text-center text-slate-500">No {typeFilter === 'All' ? 'transactions' : `${typeFilter.toLowerCase()} entries`} in this period.</p>
       ) : (
         <ul className="space-y-2">
-          {expenses.map((e, i) => (
+          {transactions.map((e, i) => (
             <li key={i} className="flex justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3">
               <div className="min-w-0">
                 <p className="font-medium break-words">{e.particulars}</p>
                 <p className="text-xs text-slate-500">
+                  <span className={`mr-1.5 rounded-full px-2 py-0.5 font-semibold ${TYPE_STYLES[e.type].badge}`}>
+                    {e.type}
+                  </span>
                   {[formatDate(e.date), e.mode, e.bankAccount].filter(Boolean).join(' · ')}
                 </p>
               </div>
-              <p className="shrink-0 font-semibold">{formatINR(e.amount)}</p>
+              <p className={`shrink-0 font-semibold ${TYPE_STYLES[e.type].amount}`}>{formatINR(e.amount)}</p>
             </li>
           ))}
         </ul>

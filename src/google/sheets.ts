@@ -1,4 +1,4 @@
-import type { BankAccount, Expense } from '../types';
+import { TRANSACTION_TYPES, type BankAccount, type Transaction, type TransactionType } from '../types';
 import { monthTabName, monthTabsInRange, parseCellDate, toSerial, type DateRange } from '../lib/dates';
 import { ApiError, googleFetch } from './api';
 import { getAuthState, saveSpreadsheetId } from './auth';
@@ -10,7 +10,8 @@ const SPREADSHEET_MIME = 'application/vnd.google-apps.spreadsheet';
 const BANK_TAB = 'Bank Accounts';
 const BANK_TAB_ID = 1;
 const BANK_HEADERS = ['Bank Name', 'Last 4 Digits', 'Display Label'];
-const EXPENSE_HEADERS = ['Date', 'Particulars', 'Amount', 'Mode', 'Bank Account'];
+const MONTH_HEADERS = ['Date', 'Particulars', 'Amount', 'Mode', 'Bank Account', 'Type'];
+const TYPE_COLUMN = MONTH_HEADERS.indexOf('Type');
 
 // ---- cell helpers: typed values, so user text is never parsed as a formula ----
 
@@ -29,16 +30,18 @@ const appendRow = (sheetId: number, values: object[]) => ({
   appendCells: { sheetId, rows: [{ values }], fields: 'userEnteredValue,userEnteredFormat.numberFormat' },
 });
 
+const writeHeaders = (sheetId: number, columnIndex: number, headers: string[]) => ({
+  updateCells: {
+    start: { sheetId, rowIndex: 0, columnIndex },
+    rows: [{ values: headers.map(header) }],
+    fields: 'userEnteredValue,userEnteredFormat.textFormat',
+  },
+});
+
 /** Requests that create a tab together with its header row. */
 const createTab = (sheetId: number, title: string, headers: string[]) => [
   { addSheet: { properties: { sheetId, title, gridProperties: { frozenRowCount: 1 } } } },
-  {
-    updateCells: {
-      start: { sheetId, rowIndex: 0, columnIndex: 0 },
-      rows: [{ values: headers.map(header) }],
-      fields: 'userEnteredValue,userEnteredFormat.textFormat',
-    },
-  },
+  writeHeaders(sheetId, 0, headers),
 ];
 
 const batchUpdate = (id: string, requests: object[]) => googleFetch(`${SHEETS}/${id}:batchUpdate`, { requests });
@@ -188,29 +191,36 @@ export function addBankAccount(bankName: string, last4: string): Promise<BankAcc
   });
 }
 
-// ---- expenses ----
+// ---- transactions ----
 
-export function addExpense(expense: Expense): Promise<void> {
+/** Tabs made before the Type column existed need its header in F1. */
+async function typeHeaderRequests(id: string, tab: string, sheetId: number): Promise<object[]> {
+  const [rows] = await readRows(id, [tab], 'F1');
+  return String(rows[0]?.[0] ?? '').trim() ? [] : [writeHeaders(sheetId, TYPE_COLUMN, ['Type'])];
+}
+
+export function addTransaction(transaction: Transaction): Promise<void> {
   return withSpreadsheet(async (id) => {
-    const tab = monthTabName(expense.date);
+    const tab = monthTabName(transaction.date);
     const row = [
-      dateCell(expense.date),
-      text(expense.particulars),
-      amountCell(expense.amount),
-      text(expense.mode),
-      text(expense.bankAccount),
+      dateCell(transaction.date),
+      text(transaction.particulars),
+      amountCell(transaction.amount),
+      text(transaction.mode),
+      text(transaction.bankAccount),
+      text(transaction.type),
     ];
 
     const write = async () => {
       const existing = (await listTabs(id)).get(tab);
       if (existing !== undefined) {
-        await batchUpdate(id, [appendRow(existing, row)]);
+        await batchUpdate(id, [...(await typeHeaderRequests(id, tab, existing)), appendRow(existing, row)]);
         return;
       }
       // Tab, headers and first row go in one atomic request. The id is derived
       // from the month (Jan 2027 -> 202701).
-      const sheetId = Number(expense.date.slice(0, 4) + expense.date.slice(5, 7));
-      await batchUpdate(id, [...createTab(sheetId, tab, EXPENSE_HEADERS), appendRow(sheetId, row)]);
+      const sheetId = Number(transaction.date.slice(0, 4) + transaction.date.slice(5, 7));
+      await batchUpdate(id, [...createTab(sheetId, tab, MONTH_HEADERS), appendRow(sheetId, row)]);
     };
 
     try {
@@ -223,20 +233,26 @@ export function addExpense(expense: Expense): Promise<void> {
   });
 }
 
-export interface ExpenseResult {
-  expenses: Expense[];
+/** Rows saved before the Type column existed are expenses, as is anything unrecognised. */
+function parseType(cell: unknown): TransactionType {
+  const value = String(cell ?? '').trim().toLowerCase();
+  return TRANSACTION_TYPES.find((type) => type.toLowerCase() === value) ?? 'Expense';
+}
+
+export interface TransactionResult {
+  transactions: Transaction[];
   /** Rows with an unreadable date or amount (usually hand edits). */
   skipped: number;
 }
 
-export function fetchExpenses(range: DateRange): Promise<ExpenseResult> {
+export function fetchTransactions(range: DateRange): Promise<TransactionResult> {
   return withSpreadsheet(async (id) => {
     const existing = await listTabs(id);
     const tabs = monthTabsInRange(range).filter((tab) => existing.has(tab));
-    const result: ExpenseResult = { expenses: [], skipped: 0 };
+    const result: TransactionResult = { transactions: [], skipped: 0 };
     if (tabs.length === 0) return result;
 
-    for (const rows of await readRows(id, tabs, 'A2:E')) {
+    for (const rows of await readRows(id, tabs, 'A2:F')) {
       for (const row of rows) {
         if (row.every((cell) => String(cell ?? '').trim() === '')) continue;
         const date = parseCellDate(row[0]);
@@ -247,7 +263,8 @@ export function fetchExpenses(range: DateRange): Promise<ExpenseResult> {
           continue;
         }
         if (date < range.start || date > range.end) continue;
-        result.expenses.push({
+        result.transactions.push({
+          type: parseType(row[TYPE_COLUMN]),
           date,
           amount,
           particulars: String(row[1] ?? ''),
@@ -256,7 +273,7 @@ export function fetchExpenses(range: DateRange): Promise<ExpenseResult> {
         });
       }
     }
-    result.expenses.sort((a, b) => b.date.localeCompare(a.date));
+    result.transactions.sort((a, b) => b.date.localeCompare(a.date));
     return result;
   });
 }

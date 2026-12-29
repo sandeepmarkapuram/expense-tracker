@@ -1,6 +1,6 @@
 # Expense Tracker
 
-A mobile-first PWA that stores expenses in a Google Sheet in the signed-in user's own Drive. There is no backend and no database.
+A mobile-first PWA that stores expenses, deposits and withdrawals in a Google Sheet in the signed-in user's own Drive. There is no backend and no database.
 
 ## Google Cloud setup (once)
 
@@ -25,7 +25,7 @@ Import the repository, add the `VITE_GOOGLE_CLIENT_ID` environment variable, and
 
 - Spreadsheet: `Expense Tracker - <Your Name>`
 - `Bank Accounts` tab: Bank Name, Last 4 Digits, Display Label
-- One tab per month (`Dec'26`, `Jan'27`, …): Date, Particulars, Amount, Mode, Bank Account
+- One tab per month (`Dec'26`, `Jan'27`, …): Date, Particulars, Amount, Mode, Bank Account, Type (`Expense`, `Deposit` or `Withdraw`). Older tabs get the Type header on their next save, and rows with an empty Type count as expenses.
 
 The app asks for the `drive.file` scope, so it can only see files it created itself.
 
@@ -35,4 +35,4 @@ The app asks for the `drive.file` scope, so it can only see files it created its
 - The token is kept in `localStorage` until you sign out, so sign out on shared devices.
 - PDFs show `Rs.` instead of `₹`, and text in non-Latin scripts does not render in them.
 - Some mobile browsers cannot preview a PDF inside the page; the preview has **Open** and **Download** buttons for that.
-- Editing and deleting expenses is done directly in the Google Sheet.
+- Editing and deleting entries is done directly in the Google Sheet.

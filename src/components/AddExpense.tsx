@@ -1,23 +1,48 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { CircleCheck, LoaderCircle, Save } from 'lucide-react';
-import { PAYMENT_MODES, type BankAccount, type PaymentMode } from '../types';
-import { addExpense, listBankAccounts } from '../google/sheets';
+import {
+  DEPOSIT_MODES,
+  EXPENSE_MODES,
+  TRANSACTION_TYPES,
+  type BankAccount,
+  type TransactionType,
+} from '../types';
+import { addTransaction, listBankAccounts } from '../google/sheets';
 import { refreshOnTap } from '../google/auth';
 import { isValidDate, MAX_DATE, MIN_DATE, monthTabName, toISODate } from '../lib/dates';
 import { errorMessage, formatINR } from '../lib/format';
 import BankAccountField from './BankAccountField';
 
 const LAST_BANK_KEY = 'expense-tracker:last-bank';
-const LAST_MODE_KEY = 'expense-tracker:last-mode';
 
-const savedMode = () => PAYMENT_MODES.find((m) => m === localStorage.getItem(LAST_MODE_KEY)) ?? 'PhonePe';
+// Each type remembers its own mode; withdrawals have none.
+const MODES = {
+  Expense: { options: EXPENSE_MODES, key: 'expense-tracker:last-mode' },
+  Deposit: { options: DEPOSIT_MODES, key: 'expense-tracker:last-deposit-mode' },
+  Withdraw: null,
+} as const;
+
+const savedMode = (type: 'Expense' | 'Deposit') => {
+  const { options, key } = MODES[type];
+  return options.find((m) => m === localStorage.getItem(key)) ?? options[0];
+};
+
+const TYPE_STYLES: Record<TransactionType, { noun: string; button: string; placeholder: string }> = {
+  Expense: { noun: 'Expense', button: 'bg-rose-700 active:bg-rose-800', placeholder: 'What did you spend on?' },
+  Deposit: { noun: 'Deposit', button: 'bg-emerald-700 active:bg-emerald-800', placeholder: 'e.g., Salary, Refund, Freelance' },
+  Withdraw: { noun: 'Withdrawal', button: 'bg-amber-700 active:bg-amber-800', placeholder: 'e.g., ATM Withdrawal' },
+};
 
 /** `reloadKey` changes after a reconnect so the account list is fetched again. */
 export default function AddExpense({ reloadKey }: { reloadKey: number }) {
+  const [type, setType] = useState<TransactionType>('Expense');
   const [date, setDate] = useState(() => toISODate(new Date()));
   const [particulars, setParticulars] = useState('');
   const [amount, setAmount] = useState('');
-  const [mode, setMode] = useState<PaymentMode>(savedMode);
+  const [modes, setModes] = useState<{ Expense: string; Deposit: string }>(() => ({
+    Expense: savedMode('Expense'),
+    Deposit: savedMode('Deposit'),
+  }));
   const [bank, setBank] = useState(() => localStorage.getItem(LAST_BANK_KEY) ?? '');
   const [accounts, setAccounts] = useState<BankAccount[] | null>(null);
   const [accountsError, setAccountsError] = useState('');
@@ -25,6 +50,7 @@ export default function AddExpense({ reloadKey }: { reloadKey: number }) {
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
 
+  const mode = type === 'Withdraw' ? '' : modes[type];
   const needsBank = mode !== 'Cash';
 
   const loadAccounts = useCallback(async () => {
@@ -66,15 +92,17 @@ export default function AddExpense({ reloadKey }: { reloadKey: number }) {
     setBusy(true);
     setError('');
     try {
-      await addExpense({
+      await addTransaction({
+        type,
         date,
         particulars: particulars.trim(),
         amount: value,
         mode,
         bankAccount: needsBank ? selectedBank : '',
       });
-      localStorage.setItem(LAST_MODE_KEY, mode);
-      setSuccess(`Saved ${formatINR(value)} to ${monthTabName(date)}.`);
+      const config = MODES[type];
+      if (config) localStorage.setItem(config.key, mode);
+      setSuccess(`Saved ${TYPE_STYLES[type].noun.toLowerCase()} of ${formatINR(value)} to ${monthTabName(date)}.`);
       setParticulars('');
       setAmount('');
     } catch (e) {
@@ -86,6 +114,24 @@ export default function AddExpense({ reloadKey }: { reloadKey: number }) {
 
   return (
     <form onSubmit={submit} className="space-y-4" noValidate>
+      <div role="group" aria-label="Transaction type" className="grid grid-cols-3 gap-1 rounded-xl bg-slate-200 p-1">
+        {TRANSACTION_TYPES.map((t) => (
+          <button
+            key={t}
+            type="button"
+            aria-pressed={type === t}
+            disabled={busy}
+            className={`h-11 rounded-lg text-sm font-semibold ${type === t ? `${TYPE_STYLES[t].button} text-white shadow-sm` : 'text-slate-600'}`}
+            onClick={() => {
+              setType(t);
+              setError('');
+              setSuccess('');
+            }}
+          >
+            {t}
+          </button>
+        ))}
+      </div>
       <div>
         <label className="label" htmlFor="date">
           Date
@@ -107,7 +153,7 @@ export default function AddExpense({ reloadKey }: { reloadKey: number }) {
         <input
           id="particulars"
           className="field"
-          placeholder="What did you spend on?"
+          placeholder={TYPE_STYLES[type].placeholder}
           maxLength={200}
           value={particulars}
           onChange={(e) => setParticulars(e.target.value)}
@@ -130,16 +176,23 @@ export default function AddExpense({ reloadKey }: { reloadKey: number }) {
           onWheel={(e) => e.currentTarget.blur()}
         />
       </div>
-      <div>
-        <label className="label" htmlFor="mode">
-          Payment Mode
-        </label>
-        <select id="mode" className="field" value={mode} onChange={(e) => setMode(e.target.value as PaymentMode)}>
-          {PAYMENT_MODES.map((m) => (
-            <option key={m}>{m}</option>
-          ))}
-        </select>
-      </div>
+      {type !== 'Withdraw' && (
+        <div>
+          <label className="label" htmlFor="mode">
+            {type === 'Expense' ? 'Payment Mode' : 'Mode'}
+          </label>
+          <select
+            id="mode"
+            className="field"
+            value={mode}
+            onChange={(e) => setModes((m) => ({ ...m, [type]: e.target.value }))}
+          >
+            {MODES[type].options.map((m) => (
+              <option key={m}>{m}</option>
+            ))}
+          </select>
+        </div>
+      )}
 
       {needsBank && (
         <BankAccountField
@@ -166,9 +219,9 @@ export default function AddExpense({ reloadKey }: { reloadKey: number }) {
         </p>
       )}
 
-      <button type="submit" className="btn-primary" disabled={busy}>
+      <button type="submit" className={`btn-primary ${TYPE_STYLES[type].button}`} disabled={busy}>
         {busy ? <LoaderCircle className="animate-spin" size={20} /> : <Save size={20} />}
-        {busy ? 'Saving…' : 'Save Expense'}
+        {busy ? 'Saving…' : `Save ${TYPE_STYLES[type].noun}`}
       </button>
     </form>
   );
