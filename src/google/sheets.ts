@@ -1,4 +1,11 @@
-import { TRANSACTION_TYPES, type BankAccount, type Transaction, type TransactionType } from '../types';
+import {
+  PEOPLE,
+  TRANSACTION_TYPES,
+  type BankAccount,
+  type Spender,
+  type Transaction,
+  type TransactionType,
+} from '../types';
 import { monthTabName, parseCellDate, parseMonthTab, toSerial, type DateRange } from '../lib/dates';
 import {
   CASH,
@@ -22,7 +29,7 @@ const BANK_HEADERS = ['Bank Name', 'Last 4 Digits', 'Display Label', 'Opening Ba
 const BALANCE_TAB = 'Monthly Balances';
 const BALANCE_TAB_ID = 2;
 const BALANCE_HEADERS = ['Month', 'Account', 'Opening Balance', 'Closing Balance'];
-const MONTH_HEADERS = ['Date', 'Particulars', 'Amount', 'Mode', 'Bank Account', 'Type'];
+const MONTH_HEADERS = ['Date', 'Particulars', 'Amount', 'Mode', 'Bank Account', 'Type', 'Spent By'];
 const TYPE_COLUMN = MONTH_HEADERS.indexOf('Type');
 
 // ---- cell helpers: typed values, so user text is never parsed as a formula ----
@@ -237,6 +244,12 @@ function parseType(cell: unknown): TransactionType {
   return TRANSACTION_TYPES.find((type) => type.toLowerCase() === value) ?? 'Expense';
 }
 
+/** Empty (older rows) or unrecognised names are "Unspecified". */
+function parseSpender(cell: unknown): Spender {
+  const value = String(cell ?? '').trim().toLowerCase();
+  return PEOPLE.find((person) => person.toLowerCase() === value) ?? 'Unspecified';
+}
+
 /** Every row of every monthly tab. */
 async function readTransactions(id: string, tabs: Map<string, number>) {
   const monthTabs = [...tabs.keys()].filter((tab) => parseMonthTab(tab));
@@ -245,7 +258,7 @@ async function readTransactions(id: string, tabs: Map<string, number>) {
   const skipped = new Map<string, number>();
   if (monthTabs.length === 0) return { transactions, skipped };
 
-  (await readRows(id, monthTabs, 'A2:F')).forEach((rows, i) => {
+  (await readRows(id, monthTabs, 'A2:G')).forEach((rows, i) => {
     for (const row of rows) {
       if (row.every((cell) => String(cell ?? '').trim() === '')) continue;
       const date = parseCellDate(row[0]);
@@ -261,6 +274,7 @@ async function readTransactions(id: string, tabs: Map<string, number>) {
         particulars: String(row[1] ?? ''),
         mode: String(row[3] ?? ''),
         bankAccount: String(row[4] ?? ''),
+        spentBy: parseSpender(row[6]),
       });
     }
   });
@@ -363,10 +377,13 @@ export function fetchMonthStart(date: string): Promise<MonthStart> {
   });
 }
 
-/** Tabs made before the Type column existed need its header in F1. */
-async function typeHeaderRequests(id: string, tab: string, sheetId: number): Promise<object[]> {
-  const [rows] = await readRows(id, [tab], 'F1');
-  return String(rows[0]?.[0] ?? '').trim() ? [] : [writeHeaders(sheetId, TYPE_COLUMN, ['Type'])];
+/** Tabs made by earlier versions lack the Type (F1) and/or Spent By (G1) headers. */
+async function headerRequests(id: string, tab: string, sheetId: number): Promise<object[]> {
+  const [rows] = await readRows(id, [tab], 'A1:G1');
+  return ['Type', 'Spent By'].flatMap((title) => {
+    const column = MONTH_HEADERS.indexOf(title);
+    return String(rows[0]?.[column] ?? '').trim() ? [] : [writeHeaders(sheetId, column, [title])];
+  });
 }
 
 /** `openings` is given for the first entry of a month and is saved before the transaction. */
@@ -385,12 +402,13 @@ export function addTransaction(transaction: Transaction, openings?: Record<strin
       text(transaction.mode),
       text(transaction.bankAccount),
       text(transaction.type),
+      text(transaction.spentBy),
     ];
 
     const write = async () => {
       const existing = (await listTabs(id)).get(tab);
       if (existing !== undefined) {
-        await batchUpdate(id, [...(await typeHeaderRequests(id, tab, existing)), appendRow(existing, row)]);
+        await batchUpdate(id, [...(await headerRequests(id, tab, existing)), appendRow(existing, row)]);
         return;
       }
       // Tab, headers and first row go in one atomic request. The id is derived

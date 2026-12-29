@@ -4,6 +4,12 @@ export type TransactionType = (typeof TRANSACTION_TYPES)[number];
 export const EXPENSE_MODES = ['PhonePe', 'GPay', 'Cash'] as const;
 export const DEPOSIT_MODES = ['Bank Transfer', 'PhonePe', 'GPay', 'Cash'] as const;
 
+export const PEOPLE = ['Sandeep', 'Soujanya'] as const;
+export type Person = (typeof PEOPLE)[number];
+/** Rows saved before the Spent By column existed have no person. */
+export const SPENDERS = [...PEOPLE, 'Unspecified'] as const;
+export type Spender = (typeof SPENDERS)[number];
+
 export interface UserProfile {
   sub: string;
   name: string;
@@ -28,4 +34,5 @@ export interface Transaction {
   /** Empty for withdrawals */
   mode: string;
   bankAccount: string;
+  spentBy: Spender;
 }

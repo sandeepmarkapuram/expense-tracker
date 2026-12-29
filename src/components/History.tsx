@@ -3,11 +3,12 @@ import { Download, Eye, LoaderCircle, RefreshCw } from 'lucide-react';
 import { fetchHistory, type HistoryResult } from '../google/sheets';
 import { refreshOnTap } from '../google/auth';
 import { currentMonth, currentWeek, formatDate, isValidDate, MAX_DATE, MIN_DATE } from '../lib/dates';
-import { errorMessage, formatINR, summarize } from '../lib/format';
+import { errorMessage, formatINR, summarize, summarizeByPerson } from '../lib/format';
 import { buildReport, reportFileName, type Report } from '../lib/pdf';
 import PdfModal from './PdfModal';
 import AccountBalances from './AccountBalances';
-import { TRANSACTION_TYPES, type TransactionType } from '../types';
+import PersonSummary from './PersonSummary';
+import { PEOPLE, TRANSACTION_TYPES, type Person, type TransactionType } from '../types';
 
 const FILTERS = [
   { id: 'week', label: 'Weekly' },
@@ -18,6 +19,8 @@ type Filter = (typeof FILTERS)[number]['id'];
 
 const TYPE_FILTERS = ['All', ...TRANSACTION_TYPES] as const;
 
+const PERSON_FILTERS = ['All', ...PEOPLE] as const;
+
 const TYPE_STYLES: Record<TransactionType, { amount: string; badge: string }> = {
   Expense: { amount: 'text-rose-700', badge: 'bg-rose-100 text-rose-800' },
   Deposit: { amount: 'text-emerald-700', badge: 'bg-emerald-100 text-emerald-800' },
@@ -27,6 +30,7 @@ const TYPE_STYLES: Record<TransactionType, { amount: string; badge: string }> = 
 export default function History({ userName, reloadKey }: { userName: string; reloadKey: number }) {
   const [filter, setFilter] = useState<Filter>('week');
   const [typeFilter, setTypeFilter] = useState<(typeof TYPE_FILTERS)[number]>('All');
+  const [personFilter, setPersonFilter] = useState<Person | 'All'>('All');
   const [custom, setCustom] = useState(currentMonth);
   const [result, setResult] = useState<HistoryResult | null>(null);
   const [loading, setLoading] = useState(true);
@@ -69,8 +73,12 @@ export default function History({ userName, reloadKey }: { userName: string; rel
   }, [preview]);
 
   const all = result?.transactions ?? [];
-  // The list, summary and PDF all follow the type filter; account balances cover every type.
-  const transactions = typeFilter === 'All' ? all : all.filter((t) => t.type === typeFilter);
+  // The list, totals and PDF table follow the type and person filters.
+  // The account and person breakdowns cover the whole period.
+  const transactions = all.filter(
+    (t) => (typeFilter === 'All' || t.type === typeFilter) && (personFilter === 'All' || t.spentBy === personFilter),
+  );
+  const people = summarizeByPerson(all);
   const summary = summarize(transactions);
   const stats = [
     { label: 'Total Expenses', value: summary.expenses, color: TYPE_STYLES.Expense.amount },
@@ -83,6 +91,8 @@ export default function History({ userName, reloadKey }: { userName: string; rel
     range: { start, end },
     userName,
     typeFilter,
+    personFilter,
+    people,
     transactions,
     summary,
     balances: result?.balances ?? [],
@@ -152,6 +162,20 @@ export default function History({ userName, reloadKey }: { userName: string; rel
         ))}
       </div>
 
+      <div role="group" aria-label="Spent By" className="grid grid-cols-3 gap-1">
+        {PERSON_FILTERS.map((p) => (
+          <button
+            key={p}
+            type="button"
+            aria-pressed={personFilter === p}
+            className={`h-9 rounded-full border text-sm font-semibold ${personFilter === p ? 'border-slate-800 bg-slate-800 text-white' : 'border-slate-300 bg-white text-slate-600'}`}
+            onClick={() => setPersonFilter(p)}
+          >
+            {p}
+          </button>
+        ))}
+      </div>
+
       <section className="rounded-2xl border border-slate-200 bg-white p-4">
         <div className="flex items-center justify-between gap-3">
           <p className="text-sm text-slate-500">{!rangeError && `${formatDate(start)} – ${formatDate(end)}`}</p>
@@ -177,6 +201,7 @@ export default function History({ userName, reloadKey }: { userName: string; rel
         </dl>
       </section>
 
+      {result && <PersonSummary people={people} selected={personFilter} />}
       {result && <AccountBalances balances={result.balances} />}
       {result?.syncFailed && (
         <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">
@@ -207,7 +232,8 @@ export default function History({ userName, reloadKey }: { userName: string; rel
       {loading ? (
         <LoaderCircle className="mx-auto animate-spin text-emerald-700" aria-label="Loading" />
       ) : result && transactions.length === 0 ? (
-        <p className="py-8 text-center text-slate-500">No {typeFilter === 'All' ? 'transactions' : `${typeFilter.toLowerCase()} entries`} in this period.</p>
+        <p className="py-8 text-center text-slate-500">No {typeFilter === 'All' ? 'transactions' : `${typeFilter.toLowerCase()} entries`}
+          {personFilter !== 'All' && ` by ${personFilter}`} in this period.</p>
       ) : (
         <ul className="space-y-2">
           {transactions.map((e, i) => (
@@ -217,6 +243,9 @@ export default function History({ userName, reloadKey }: { userName: string; rel
                 <p className="text-xs text-slate-500">
                   <span className={`mr-1.5 rounded-full px-2 py-0.5 font-semibold ${TYPE_STYLES[e.type].badge}`}>
                     {e.type}
+                  </span>
+                  <span className="mr-1.5 rounded-full border border-slate-200 px-2 py-0.5 text-slate-600">
+                    {e.spentBy}
                   </span>
                   {[formatDate(e.date), e.mode, e.bankAccount].filter(Boolean).join(' · ')}
                 </p>

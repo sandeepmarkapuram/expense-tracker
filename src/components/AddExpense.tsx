@@ -3,8 +3,10 @@ import { CircleCheck, LoaderCircle, Save } from 'lucide-react';
 import {
   DEPOSIT_MODES,
   EXPENSE_MODES,
+  PEOPLE,
   TRANSACTION_TYPES,
   type BankAccount,
+  type Person,
   type TransactionType,
 } from '../types';
 import { addTransaction, listBankAccounts } from '../google/sheets';
@@ -35,7 +37,9 @@ const TYPE_STYLES: Record<TransactionType, { noun: string; button: string; place
 };
 
 /** `reloadKey` changes after a reconnect so the account list is fetched again. */
-export default function AddExpense({ reloadKey }: { reloadKey: number }) {
+export default function AddExpense({ userName, reloadKey }: { userName: string; reloadKey: number }) {
+  const defaultPerson: Person = userName.toLowerCase().includes('soujanya') ? 'Soujanya' : 'Sandeep';
+  const [spentBy, setSpentBy] = useState<Person>(defaultPerson);
   const [type, setType] = useState<TransactionType>('Expense');
   const [date, setDate] = useState(() => toISODate(new Date()));
   const [particulars, setParticulars] = useState('');
@@ -105,6 +109,7 @@ export default function AddExpense({ reloadKey }: { reloadKey: number }) {
           amount: value,
           mode,
           bankAccount: needsBank ? selectedBank : '',
+          spentBy,
         },
         openings,
       );
@@ -114,6 +119,7 @@ export default function AddExpense({ reloadKey }: { reloadKey: number }) {
       setSuccess(`Saved ${TYPE_STYLES[type].noun.toLowerCase()} of ${formatINR(value)} to ${monthTabName(date)}.`);
       setParticulars('');
       setAmount('');
+      setSpentBy(defaultPerson);
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -185,6 +191,16 @@ export default function AddExpense({ reloadKey }: { reloadKey: number }) {
           onChange={(e) => setAmount(e.target.value)}
           onWheel={(e) => e.currentTarget.blur()}
         />
+      </div>
+      <div>
+        <label className="label" htmlFor="spent-by">
+          {type === 'Expense' ? 'Spent By' : 'Done By'}
+        </label>
+        <select id="spent-by" className="field" value={spentBy} onChange={(e) => setSpentBy(e.target.value as Person)}>
+          {PEOPLE.map((person) => (
+            <option key={person}>{person}</option>
+          ))}
+        </select>
       </div>
       {type !== 'Withdraw' && (
         <div>

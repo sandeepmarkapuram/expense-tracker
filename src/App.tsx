@@ -92,7 +92,7 @@ function Home({ session, needsReauth }: { session: Session; needsReauth: boolean
         )}
         {/* Kept mounted so a half-typed expense survives a visit to History. */}
         <div hidden={tab !== 'add'}>
-          <AddExpense reloadKey={reloadKey} />
+          <AddExpense userName={profile.name} reloadKey={reloadKey} />
         </div>
         {tab === 'history' && <History userName={profile.name} reloadKey={reloadKey} />}
       </main>
