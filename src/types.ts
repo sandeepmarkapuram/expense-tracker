@@ -77,7 +77,7 @@ export interface Transaction {
   mode: string;
   bankAccount: string;
   spentBy: Spender;
-  /** Local time of saving, HH:mm:ss; set when the row is first written */
+  /** Local time of saving, HH:mm:ss.SSS (older rows: HH:mm:ss or empty); set when the row is first written */
   time?: string;
 }
 

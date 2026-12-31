@@ -8,7 +8,11 @@ export const SORT_OPTIONS = [
 ] as const;
 export type SortOrder = (typeof SORT_OPTIONS)[number]['id'];
 
-const stamp = (t: SheetTransaction) => `${t.date} ${t.time || '00:00:00'}`;
+/** Times from earlier versions have no milliseconds, and the oldest rows no time at all. */
+const stamp = (t: SheetTransaction) => {
+  const time = t.time || '00:00:00';
+  return `${t.date} ${time.includes('.') ? time : `${time}.000`}`;
+};
 
 /** Oldest first; rows saved at the same moment, or without a time, go by sheet position. */
 const byAge = (a: SheetTransaction, b: SheetTransaction) => stamp(a).localeCompare(stamp(b)) || a.rowNumber - b.rowNumber;

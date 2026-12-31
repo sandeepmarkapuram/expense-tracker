@@ -595,8 +595,8 @@ export async function updateExpenseRow(
   const [cells] = await readRows(spreadsheetId, [originalTabName], `H${rowNumber}`);
   const recorded = cells[0]?.[0];
   const hasTime = String(recorded ?? '').trim() !== '';
-  // Anything typed there by hand that is not a time is carried over as it is.
-  const time = hasTime ? parseCellTime(recorded) || String(recorded) : toTimeString(new Date());
+  // A move to another month carries the text over exactly as it is in the cell.
+  const time = !hasTime ? toTimeString(new Date()) : typeof recorded === 'number' ? parseCellTime(recorded) : String(recorded);
 
   if (parseMonthTab(originalTabName) !== expense.date.slice(0, 7)) {
     // One request for the append and the delete: never a duplicate or a lost row.

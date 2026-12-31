@@ -54,6 +54,9 @@ export default function AddExpense({ userName, reloadKey, onUpgrade }: Props) {
   const spentBy = members.includes(chosenPerson) ? chosenPerson : defaultPerson;
   const [filled, setFilled] = useState<Field[]>([]);
   const filledTimer = useRef(0);
+  const toggle = useRef<HTMLDivElement>(null);
+  /** The type toggle is pinned under the header, with the form scrolling behind it */
+  const [stuck, setStuck] = useState(false);
   const [type, setType] = useState<TransactionType>('Expense');
   const [date, setDate] = useState(() => toISODate(new Date()));
   const [particulars, setParticulars] = useState('');
@@ -70,6 +73,16 @@ export default function AddExpense({ userName, reloadKey, onUpgrade }: Props) {
   const [success, setSuccess] = useState('');
 
   const starting = useStartingBalances(date, accounts, reloadKey);
+
+  useEffect(() => {
+    const check = () => {
+      const bar = toggle.current;
+      // No offsetParent while another tab is showing.
+      setStuck(!!bar?.offsetParent && window.scrollY > 0 && bar.getBoundingClientRect().top <= parseFloat(getComputedStyle(bar).top) + 0.5);
+    };
+    window.addEventListener('scroll', check, { passive: true });
+    return () => window.removeEventListener('scroll', check);
+  }, []);
 
   const mode = type === 'Withdraw' ? '' : modes[type];
   const needsBank = mode !== 'Cash';
@@ -192,23 +205,29 @@ export default function AddExpense({ userName, reloadKey, onUpgrade }: Props) {
     <div className="space-y-4">
       <SmartEntry accounts={accounts ?? []} disabled={busy} onFill={fill} onUpgrade={onUpgrade} />
       <form onSubmit={submit} className="space-y-4" noValidate>
-        <div role="group" aria-label="Transaction type" className={`grid grid-cols-3 gap-1 bg-slate-200 p-1 ${mark('type')}`}>
-          {TRANSACTION_TYPES.map((t) => (
-            <button
-              key={t}
-              type="button"
-              aria-pressed={type === t}
-              disabled={busy}
-              className={`h-11 rounded-lg text-sm font-semibold ${type === t ? `${TYPE_STYLES[t].button} text-white shadow-sm` : 'text-slate-600'}`}
-              onClick={() => {
-                setType(t);
-                setError('');
-                setSuccess('');
-              }}
-            >
-              {t}
-            </button>
-          ))}
+        {/* `top` is the height of the app header, so the two never overlap. */}
+        <div
+          ref={toggle}
+          className={`sticky top-[calc(max(0.75rem,env(safe-area-inset-top))+3.25rem+1px)] z-20 -mx-4 border-b bg-slate-50/95 px-4 py-2.5 backdrop-blur-sm ${stuck ? 'border-slate-200 shadow-sm' : 'border-transparent'}`}
+        >
+          <div role="group" aria-label="Transaction type" className={`grid grid-cols-3 gap-1 bg-slate-200 p-1 ${mark('type')}`}>
+            {TRANSACTION_TYPES.map((t) => (
+              <button
+                key={t}
+                type="button"
+                aria-pressed={type === t}
+                disabled={busy}
+                className={`h-11 rounded-lg text-sm font-semibold ${type === t ? `${TYPE_STYLES[t].button} text-white shadow-sm` : 'text-slate-600'}`}
+                onClick={() => {
+                  setType(t);
+                  setError('');
+                  setSuccess('');
+                }}
+              >
+                {t}
+              </button>
+            ))}
+          </div>
         </div>
         <div className={mark('date')}>
           <label className="label" htmlFor="date">

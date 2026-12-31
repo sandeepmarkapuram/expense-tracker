@@ -70,28 +70,35 @@ export function formatDate(iso: string): string {
   return `${pad(d)} ${MONTHS[m - 1]} ${y}`;
 }
 
-/** Local wall-clock time, 24-hour HH:mm:ss */
+/** Local wall-clock time, 24-hour HH:mm:ss.SSS */
 export function toTimeString(date: Date): string {
-  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}.${String(date.getMilliseconds()).padStart(3, '0')}`;
 }
 
-/** "14:39:05" -> "02:39:05 PM" */
+/** "14:39:05.318" -> "02:39:05 PM"; milliseconds are only for sorting. */
 export function formatTime(time: string): string {
-  const [h, m, s] = time.split(':').map(Number);
+  const [h, m, s] = time.split('.')[0].split(':').map(Number);
   return `${pad(h % 12 || 12)}:${pad(m)}:${pad(s)} ${h < 12 ? 'AM' : 'PM'}`;
 }
 
-/** Reads a time cell as HH:mm:ss, including ones typed by hand; "" when there is none. */
+/**
+ * Reads a time cell as HH:mm:ss or HH:mm:ss.SSS, including ones typed by hand;
+ * "" when there is none.
+ */
 export function parseCellTime(value: unknown): string {
   // Sheets stores a time as the fraction of a day.
   if (typeof value === 'number') {
-    const seconds = Math.round((value - Math.floor(value)) * 86_400) % 86_400;
-    return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60].map(pad).join(':');
+    const total = Math.round((value - Math.floor(value)) * 86_400_000) % 86_400_000;
+    const seconds = Math.floor(total / 1000);
+    const time = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60].map(pad).join(':');
+    return total % 1000 ? `${time}.${String(total % 1000).padStart(3, '0')}` : time;
   }
-  const match = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(String(value ?? '').trim());
+  const match = /^(\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?$/.exec(String(value ?? '').trim());
   if (!match) return '';
   const [h, m, s] = [Number(match[1]), Number(match[2]), Number(match[3] ?? 0)];
-  return h < 24 && m < 60 && s < 60 ? [h, m, s].map(pad).join(':') : '';
+  if (h >= 24 || m >= 60 || s >= 60) return '';
+  const time = [h, m, s].map(pad).join(':');
+  return match[4] ? `${time}.${match[4].padEnd(3, '0')}` : time;
 }
 
 // Google Sheets stores dates as days since 1899-12-30.
