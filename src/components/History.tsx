@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowUpDown, Calendar, ChevronDown, Download, Eye, LoaderCircle, RefreshCw } from 'lucide-react';
+import { Calendar, ChevronDown, Download, Eye, LoaderCircle, RefreshCw } from 'lucide-react';
 import { deleteTransaction, fetchHistory, updateTransaction, type HistoryResult } from '../google/sheets';
 import { checkSession } from '../google/auth';
 import { currentMonth, currentWeek, formatDate, formatTime, isValidDate, MAX_DATE, MIN_DATE } from '../lib/dates';
 import { errorMessage, formatINR, listPeople, summarize, summarizeByPerson } from '../lib/format';
+import { summarizeActivity } from '../lib/balances';
 import { buildReport, reportFileName, type Report } from '../lib/pdf';
 import { SORT_OPTIONS, sortTransactions, type SortOrder } from '../lib/sort';
 import PdfModal from './PdfModal';
@@ -21,7 +22,7 @@ const FILTERS = [
 ] as const;
 type Filter = (typeof FILTERS)[number]['id'];
 
-const TYPE_FILTERS = ['All', ...TRANSACTION_TYPES] as const;
+const TYPE_OPTIONS = (['All', ...TRANSACTION_TYPES] as const).map((id) => ({ id, label: id === 'All' ? 'All Types' : id }));
 
 const TYPE_STYLES: Record<TransactionType, { amount: string; badge: string }> = {
   Expense: { amount: 'text-rose-700', badge: 'bg-rose-100 text-rose-800' },
@@ -29,10 +30,41 @@ const TYPE_STYLES: Record<TransactionType, { amount: string; badge: string }> = 
   Withdraw: { amount: 'text-amber-700', badge: 'bg-amber-100 text-amber-800' },
 };
 
-const pill = (selected: boolean) =>
-  `h-9 shrink-0 grow rounded-full border px-3 text-sm font-semibold whitespace-nowrap ${
-    selected ? 'border-slate-800 bg-slate-800 text-white' : 'border-slate-300 bg-white text-slate-600'
-  }`;
+interface FilterSelectProps<T extends string> {
+  label: string;
+  value: T;
+  options: readonly { id: T; label: string }[];
+  /** Shown in place of the chosen option's label, where that is too long for the box */
+  display?: string;
+  onChange: (value: T) => void;
+}
+
+/** The native select lies invisible on top, so the box can show its own label and chevron. */
+function FilterSelect<T extends string>({ label, value, options, display, onChange }: FilterSelectProps<T>) {
+  return (
+    <div className="relative flex h-12 min-w-0 items-center gap-1 rounded-xl border border-slate-200 bg-slate-100/70 px-3 focus-within:border-emerald-600 focus-within:ring-2 focus-within:ring-emerald-600/20">
+      <div aria-hidden className="min-w-0 flex-1">
+        <p className="text-[10px] leading-3 font-semibold tracking-wide text-slate-500 uppercase">{label}</p>
+        <p className="truncate text-xs leading-5 font-semibold text-slate-800">
+          {display ?? options.find((o) => o.id === value)?.label}
+        </p>
+      </div>
+      <ChevronDown size={14} className="shrink-0 text-slate-400" aria-hidden />
+      <select
+        aria-label={label}
+        className="absolute inset-0 w-full cursor-pointer appearance-none text-base opacity-0"
+        value={value}
+        onChange={(e) => onChange(e.target.value as T)}
+      >
+        {options.map((o) => (
+          <option key={o.id} value={o.id}>
+            {o.label}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+}
 
 const rowKey = (t: SheetTransaction) => `${t.tabName}:${t.rowNumber}`;
 
@@ -45,7 +77,7 @@ interface Props {
 
 export default function History({ userName, userPicture, reloadKey, onChanged }: Props) {
   const [filter, setFilter] = useState<Filter>('week');
-  const [typeFilter, setTypeFilter] = useState<(typeof TYPE_FILTERS)[number]>('All');
+  const [typeFilter, setTypeFilter] = useState<TransactionType | 'All'>('All');
   const [personFilter, setPersonFilter] = useState<Spender | 'All'>('All');
   const [sortOrder, setSortOrder] = useState<SortOrder>('date-desc');
   const [custom, setCustom] = useState(currentMonth);
@@ -156,20 +188,25 @@ export default function History({ userName, userPicture, reloadKey, onChanged }:
   }, [preview]);
 
   const all = result?.transactions ?? [];
-  // The list, totals and PDF table follow the type and person filters; the list
-  // and PDF table also follow the sort order.
-  // The account and person breakdowns cover the whole period.
+  // The list, totals, breakdowns and PDF all follow the period, type and person
+  // filters; the list and PDF table also follow the sort order.
   const transactions = sortTransactions(
     all.filter(
-      (t) => (typeFilter === 'All' || t.type === typeFilter) && (personFilter === 'All' || t.spentBy === personFilter),
+      (t) => (typeFilter === 'All' || t.type === typeFilter) && (personFilter === 'All' || t.spentBy.toLowerCase() === personFilter.toLowerCase()),
     ),
     sortOrder,
   );
-  const people = summarizeByPerson(members, all);
-  const personFilters = ['All', ...listPeople(members, all)];
   const summary = summarize(transactions);
-  const sortLabel = SORT_OPTIONS.find((o) => o.id === sortOrder)!.label;
-  const [sortBy, sortDirection] = sortLabel.split(': ');
+  const people =
+    personFilter === 'All' ? summarizeByPerson(members, transactions) : [{ person: personFilter, ...summary }];
+  const activity =
+    typeFilter === 'All' && personFilter === 'All'
+      ? undefined
+      : summarizeActivity((result?.balances ?? []).map((b) => b.account), transactions);
+  const names = listPeople(members, all);
+  // A chosen name stays listed even when the new period has no rows for it.
+  if (personFilter !== 'All' && !names.includes(personFilter)) names.push(personFilter);
+  const personOptions = [{ id: 'All', label: 'All People' }, ...names.map((name) => ({ id: name, label: name }))];
   const stats = [
     { label: 'Total Expenses', value: summary.expenses, color: TYPE_STYLES.Expense.amount },
     { label: 'Total Deposits', value: summary.deposits, color: TYPE_STYLES.Deposit.amount },
@@ -186,6 +223,7 @@ export default function History({ userName, userPicture, reloadKey, onChanged }:
     transactions,
     summary,
     balances: result?.balances ?? [],
+    activity,
   };
 
   const makePdf = async (action: 'view' | 'download') => {
@@ -203,45 +241,26 @@ export default function History({ userName, userPicture, reloadKey, onChanged }:
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between gap-2">
-        <div role="group" aria-label="Date range" className="flex min-w-0 flex-1 gap-0.5 rounded-xl bg-slate-200 p-1">
-          {FILTERS.map((f) => (
-            <button
-              key={f.id}
-              type="button"
-              aria-pressed={filter === f.id}
-              className={`h-8 flex-auto rounded-lg px-1 text-xs font-semibold whitespace-nowrap ${filter === f.id ? 'bg-white shadow-sm' : 'text-slate-600'}`}
-              onClick={() => {
-                checkSession();
-                setFilter(f.id);
-              }}
-            >
-              {f.label}
-            </button>
-          ))}
-        </div>
-        {/* The select is invisible on top, so the button is only as wide as the chosen option. */}
-        <div className="relative flex h-10 shrink-0 items-center gap-1 rounded-xl border border-slate-300 bg-white px-2 text-xs font-semibold whitespace-nowrap text-slate-700 focus-within:border-emerald-600 focus-within:ring-2 focus-within:ring-emerald-600/20">
-          <ArrowUpDown size={14} className="text-slate-400" aria-hidden />
-          <span aria-hidden>
-            {/* Narrow phones have no room for "Date: " in front. */}
-            <span className={sortBy === 'Date' ? 'max-[399px]:hidden' : 'max-[399px]:sr-only'}>{sortBy}: </span>
-            {sortDirection}
-          </span>
-          <ChevronDown size={14} className="text-slate-400 max-[359px]:hidden" aria-hidden />
-          <select
-            aria-label="Sort"
-            className="absolute inset-0 w-full cursor-pointer appearance-none text-base opacity-0"
-            value={sortOrder}
-            onChange={(e) => setSortOrder(e.target.value as SortOrder)}
-          >
-            {SORT_OPTIONS.map((o) => (
-              <option key={o.id} value={o.id}>
-                {o.label}
-              </option>
-            ))}
-          </select>
-        </div>
+      <div className="grid grid-cols-2 gap-2">
+        <FilterSelect
+          label="Period"
+          value={filter}
+          options={FILTERS}
+          onChange={(value) => {
+            checkSession();
+            setFilter(value);
+          }}
+        />
+        <FilterSelect label="Type" value={typeFilter} options={TYPE_OPTIONS} onChange={setTypeFilter} />
+        <FilterSelect label="Person" value={personFilter} options={personOptions} onChange={setPersonFilter} />
+        <FilterSelect
+          label="Sort"
+          value={sortOrder}
+          options={SORT_OPTIONS}
+          // "First" would be cut off on narrow phones; the open list has the full wording.
+          display={SORT_OPTIONS.find((o) => o.id === sortOrder)!.label.replace(' First', '')}
+          onChange={setSortOrder}
+        />
       </div>
 
       {filter === 'custom' && (
@@ -261,22 +280,6 @@ export default function History({ userName, userPicture, reloadKey, onChanged }:
           ))}
         </div>
       )}
-
-      <div role="group" aria-label="Type" className="no-scrollbar flex items-center gap-2 overflow-x-auto">
-        {TYPE_FILTERS.map((t) => (
-          <button key={t} type="button" aria-pressed={typeFilter === t} className={pill(typeFilter === t)} onClick={() => setTypeFilter(t)}>
-            {t}
-          </button>
-        ))}
-      </div>
-
-      <div role="group" aria-label="Spent By" className="no-scrollbar flex items-center gap-2 overflow-x-auto">
-        {personFilters.map((p) => (
-          <button key={p} type="button" aria-pressed={personFilter === p} className={pill(personFilter === p)} onClick={() => setPersonFilter(p)}>
-            {p}
-          </button>
-        ))}
-      </div>
 
       <section className="rounded-2xl border border-slate-200 bg-white p-4">
         <div className="flex items-center justify-between gap-3">
@@ -308,8 +311,8 @@ export default function History({ userName, userPicture, reloadKey, onChanged }:
         </dl>
       </section>
 
-      {result && <PersonSummary people={people} selected={personFilter} userName={userName} userPicture={userPicture} />}
-      {result && <AccountBalances balances={result.balances} />}
+      {result && <PersonSummary people={people} userName={userName} userPicture={userPicture} />}
+      {result && <AccountBalances balances={result.balances} activity={activity} />}
       {result?.syncFailed && (
         <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">
           The "Monthly Balances" tab could not be updated. Tap refresh to try again.

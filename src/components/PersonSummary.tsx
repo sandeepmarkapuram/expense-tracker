@@ -1,9 +1,7 @@
-import type { Spender } from '../types';
 import { formatINR, type summarizeByPerson } from '../lib/format';
 
 interface Props {
   people: ReturnType<typeof summarizeByPerson>;
-  selected: Spender | 'All';
   /** The signed-in account, whose photo goes on the matching member */
   userName: string;
   userPicture?: string;
@@ -11,16 +9,13 @@ interface Props {
 
 const firstName = (name: string) => name.trim().split(/\s+/)[0].toLowerCase();
 
-export default function PersonSummary({ people, selected, userName, userPicture }: Props) {
+export default function PersonSummary({ people, userName, userPicture }: Props) {
   return (
     <section className="rounded-2xl border border-slate-200 bg-white p-4">
       <h2 className="text-sm font-semibold">By Person</h2>
       <ul className="mt-2 divide-y divide-slate-100">
         {people.map((p) => (
-          <li
-            key={p.person}
-            className={`flex items-center gap-3 py-3 last:pb-0 ${selected !== 'All' && selected !== p.person ? 'opacity-50' : ''}`}
-          >
+          <li key={p.person} className="flex items-center gap-3 py-3 last:pb-0">
             {userPicture && firstName(p.person) === firstName(userName) ? (
               <img src={userPicture} alt="" referrerPolicy="no-referrer" className="size-9 shrink-0 rounded-full" />
             ) : (

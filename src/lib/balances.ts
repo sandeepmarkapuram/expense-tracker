@@ -74,6 +74,20 @@ function flowFor(account: string, transactions: Transaction[]): Flow {
   return flow;
 }
 
+export interface AccountActivity extends Flow {
+  account: string;
+}
+
+/** What just these transactions did to each account, leaving out accounts they did not touch. */
+export function summarizeActivity(accounts: string[], transactions: Transaction[]): AccountActivity[] {
+  return accounts
+    .map((account) => {
+      const flow = flowFor(account, transactions);
+      return { account, deposits: flow.deposits / 100, expenses: flow.expenses / 100, withdrawals: flow.withdrawals / 100 };
+    })
+    .filter((a) => a.deposits || a.expenses || a.withdrawals);
+}
+
 /**
  * Walks every known month, oldest first. A stored opening wins over the carried
  * one, unless it equals the previous stored closing: then it was carried forward

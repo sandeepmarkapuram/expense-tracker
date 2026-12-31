@@ -1,5 +1,5 @@
 import type { Spender, Transaction, TransactionType } from '../types';
-import type { AccountSummary } from './balances';
+import type { AccountActivity, AccountSummary } from './balances';
 import { formatDate, type DateRange } from './dates';
 import { formatNumber, sumAmounts, type summarize, type summarizeByPerson } from './format';
 
@@ -9,7 +9,7 @@ export interface Report {
   userName: string;
   typeFilter: TransactionType | 'All';
   personFilter: Spender | 'All';
-  /** Per person, for the whole period */
+  /** Per person, from `transactions` */
   people: ReturnType<typeof summarizeByPerson>;
   /** Rows for the table, already narrowed by typeFilter and personFilter, in the order to print. */
   transactions: Transaction[];
@@ -17,6 +17,8 @@ export interface Report {
   summary: ReturnType<typeof summarize>;
   /** Per account, for the whole period */
   balances: AccountSummary[];
+  /** Per account, from `transactions`; printed instead of `balances` when a type or person filter is on */
+  activity?: AccountActivity[];
 }
 
 const TYPE_COLORS: Record<TransactionType, [number, number, number]> = {
@@ -57,7 +59,22 @@ export async function buildReport(report: Report) {
 
   doc.text('Account-Wise Summary', 14, tableBottom() + 8);
   const adjusted = report.balances.some((b) => b.adjustment !== 0);
-  autoTable(doc, {
+  const accountStyles = {
+    styles: { fontSize: 8, halign: 'right', overflow: 'linebreak' },
+    headStyles: { fillColor: [51, 65, 85] as [number, number, number] },
+    columnStyles: { 0: { halign: 'left' } },
+  } as const;
+  if (report.activity) {
+    autoTable(doc, {
+      startY: tableBottom() + 11,
+      head: [['Account', 'Deposits (Rs.)', 'Expenses (Rs.)', 'Withdrawals (Rs.)']],
+      body: report.activity.map((a) => [
+        a.account.replaceAll('•', '*'),
+        ...[a.deposits, a.expenses, a.withdrawals].map(formatNumber),
+      ]),
+      ...accountStyles,
+    });
+  } else autoTable(doc, {
     startY: tableBottom() + 11,
     head: [
       ['Account', 'Opening (Rs.)', 'Deposits (+)', 'Expenses (-)', 'Withdrawals (-)', ...(adjusted ? ['Adjustment'] : []), 'Closing (Rs.)'],
@@ -66,9 +83,7 @@ export async function buildReport(report: Report) {
       b.account.replaceAll('•', '*'),
       ...[b.opening, b.deposits, b.expenses, b.withdrawals, ...(adjusted ? [b.adjustment] : []), b.closing].map(formatNumber),
     ]),
-    styles: { fontSize: 8, halign: 'right', overflow: 'linebreak' },
-    headStyles: { fillColor: [51, 65, 85] },
-    columnStyles: { 0: { halign: 'left' } },
+    ...accountStyles,
   });
 
   doc.text('Person-Wise Summary', 14, tableBottom() + 8);

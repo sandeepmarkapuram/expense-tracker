@@ -1,8 +1,34 @@
-import type { AccountSummary } from '../lib/balances';
+import type { AccountActivity, AccountSummary } from '../lib/balances';
 import { CASH } from '../lib/balances';
 import { formatINR } from '../lib/format';
 
-export default function AccountBalances({ balances }: { balances: AccountSummary[] }) {
+interface Props {
+  balances: AccountSummary[];
+  /** Set while a type or person filter is on: opening and closing balances cannot be split that way */
+  activity?: AccountActivity[];
+}
+
+export default function AccountBalances({ balances, activity }: Props) {
+  if (activity) {
+    return (
+      <section aria-label="Activity by account" className="rounded-2xl border border-slate-200 bg-white p-4">
+        <h2 className="text-sm font-semibold">By Bank Account</h2>
+        <p className="text-xs text-slate-500">Matching entries only. Set Type and Person to All to see balances.</p>
+        {activity.length === 0 && <p className="mt-2 text-sm text-slate-500">No account activity.</p>}
+        <ul className="divide-y divide-slate-100">
+          {activity.map((a) => (
+            <li key={a.account} className="py-2 last:pb-0">
+              <p className="text-sm font-medium break-words">{a.account}</p>
+              <p className="text-xs text-slate-500">
+                Deposits {formatINR(a.deposits)} · Expenses {formatINR(a.expenses)} · Withdrawals {formatINR(a.withdrawals)}
+              </p>
+            </li>
+          ))}
+        </ul>
+      </section>
+    );
+  }
+
   return (
     <section aria-label="Account balances" className="space-y-2">
       {balances.map((b) => (
