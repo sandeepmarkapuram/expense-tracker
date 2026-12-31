@@ -93,7 +93,7 @@ function Home({ session, sessionExpired }: { session: Session; sessionExpired: b
           </button>
         </header>
 
-        <main className="space-y-4 p-4 pb-28">
+        <main className="space-y-4 p-4 pb-[calc(6rem+env(safe-area-inset-bottom))]">
           {setupError && (
             <div role="alert" className="rounded-xl bg-red-50 p-3 text-sm text-red-800">
               Could not open your spreadsheet: {setupError}{' '}
@@ -107,7 +107,7 @@ function Home({ session, sessionExpired }: { session: Session; sessionExpired: b
             <AddExpense userName={profile.name} reloadKey={reloadKey + changes} onUpgrade={() => setSettingsOpen(true)} />
           </div>
           {tab === 'history' && (
-            <History userName={profile.name} reloadKey={reloadKey} onChanged={() => setChanges((n) => n + 1)} />
+            <History userName={profile.name} userPicture={profile.picture} reloadKey={reloadKey} onChanged={() => setChanges((n) => n + 1)} />
           )}
           {tab === 'trips' && (
             <Trips userName={profile.name} reloadKey={reloadKey} onUpgrade={() => setSettingsOpen(true)} />

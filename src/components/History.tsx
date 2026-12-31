@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Download, Eye, LoaderCircle, RefreshCw } from 'lucide-react';
+import { ArrowUpDown, Calendar, ChevronDown, Download, Eye, LoaderCircle, RefreshCw } from 'lucide-react';
 import { deleteTransaction, fetchHistory, updateTransaction, type HistoryResult } from '../google/sheets';
 import { checkSession } from '../google/auth';
 import { currentMonth, currentWeek, formatDate, formatTime, isValidDate, MAX_DATE, MIN_DATE } from '../lib/dates';
@@ -29,15 +29,21 @@ const TYPE_STYLES: Record<TransactionType, { amount: string; badge: string }> = 
   Withdraw: { amount: 'text-amber-700', badge: 'bg-amber-100 text-amber-800' },
 };
 
+const pill = (selected: boolean) =>
+  `h-9 shrink-0 grow rounded-full border px-3 text-sm font-semibold whitespace-nowrap ${
+    selected ? 'border-slate-800 bg-slate-800 text-white' : 'border-slate-300 bg-white text-slate-600'
+  }`;
+
 const rowKey = (t: SheetTransaction) => `${t.tabName}:${t.rowNumber}`;
 
 interface Props {
   userName: string;
+  userPicture?: string;
   reloadKey: number;
   onChanged: () => void;
 }
 
-export default function History({ userName, reloadKey, onChanged }: Props) {
+export default function History({ userName, userPicture, reloadKey, onChanged }: Props) {
   const [filter, setFilter] = useState<Filter>('week');
   const [typeFilter, setTypeFilter] = useState<(typeof TYPE_FILTERS)[number]>('All');
   const [personFilter, setPersonFilter] = useState<Spender | 'All'>('All');
@@ -162,6 +168,8 @@ export default function History({ userName, reloadKey, onChanged }: Props) {
   const people = summarizeByPerson(members, all);
   const personFilters = ['All', ...listPeople(members, all)];
   const summary = summarize(transactions);
+  const sortLabel = SORT_OPTIONS.find((o) => o.id === sortOrder)!.label;
+  const [sortBy, sortDirection] = sortLabel.split(': ');
   const stats = [
     { label: 'Total Expenses', value: summary.expenses, color: TYPE_STYLES.Expense.amount },
     { label: 'Total Deposits', value: summary.deposits, color: TYPE_STYLES.Deposit.amount },
@@ -195,21 +203,45 @@ export default function History({ userName, reloadKey, onChanged }: Props) {
 
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-200 p-1">
-        {FILTERS.map((f) => (
-          <button
-            key={f.id}
-            type="button"
-            aria-pressed={filter === f.id}
-            className={`h-10 rounded-lg text-sm font-semibold ${filter === f.id ? 'bg-white shadow-sm' : 'text-slate-600'}`}
-            onClick={() => {
-              checkSession();
-              setFilter(f.id);
-            }}
+      <div className="flex items-center justify-between gap-2">
+        <div role="group" aria-label="Date range" className="flex min-w-0 flex-1 gap-0.5 rounded-xl bg-slate-200 p-1">
+          {FILTERS.map((f) => (
+            <button
+              key={f.id}
+              type="button"
+              aria-pressed={filter === f.id}
+              className={`h-8 flex-auto rounded-lg px-1 text-xs font-semibold whitespace-nowrap ${filter === f.id ? 'bg-white shadow-sm' : 'text-slate-600'}`}
+              onClick={() => {
+                checkSession();
+                setFilter(f.id);
+              }}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
+        {/* The select is invisible on top, so the button is only as wide as the chosen option. */}
+        <div className="relative flex h-10 shrink-0 items-center gap-1 rounded-xl border border-slate-300 bg-white px-2 text-xs font-semibold whitespace-nowrap text-slate-700 focus-within:border-emerald-600 focus-within:ring-2 focus-within:ring-emerald-600/20">
+          <ArrowUpDown size={14} className="text-slate-400" aria-hidden />
+          <span aria-hidden>
+            {/* Narrow phones have no room for "Date: " in front. */}
+            <span className={sortBy === 'Date' ? 'max-[399px]:hidden' : 'max-[399px]:sr-only'}>{sortBy}: </span>
+            {sortDirection}
+          </span>
+          <ChevronDown size={14} className="text-slate-400 max-[359px]:hidden" aria-hidden />
+          <select
+            aria-label="Sort"
+            className="absolute inset-0 w-full cursor-pointer appearance-none text-base opacity-0"
+            value={sortOrder}
+            onChange={(e) => setSortOrder(e.target.value as SortOrder)}
           >
-            {f.label}
-          </button>
-        ))}
+            {SORT_OPTIONS.map((o) => (
+              <option key={o.id} value={o.id}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        </div>
       </div>
 
       {filter === 'custom' && (
@@ -230,74 +262,53 @@ export default function History({ userName, reloadKey, onChanged }: Props) {
         </div>
       )}
 
-      <div role="group" aria-label="Type" className="grid grid-cols-4 gap-1">
+      <div role="group" aria-label="Type" className="no-scrollbar flex items-center gap-2 overflow-x-auto">
         {TYPE_FILTERS.map((t) => (
-          <button
-            key={t}
-            type="button"
-            aria-pressed={typeFilter === t}
-            className={`h-9 rounded-full border text-sm font-semibold ${typeFilter === t ? 'border-slate-800 bg-slate-800 text-white' : 'border-slate-300 bg-white text-slate-600'}`}
-            onClick={() => setTypeFilter(t)}
-          >
+          <button key={t} type="button" aria-pressed={typeFilter === t} className={pill(typeFilter === t)} onClick={() => setTypeFilter(t)}>
             {t}
           </button>
         ))}
       </div>
 
-      <div className="flex items-start gap-2">
-        <div role="group" aria-label="Spent By" className="flex min-w-0 flex-1 flex-wrap gap-1">
-          {personFilters.map((p) => (
-            <button
-              key={p}
-              type="button"
-              aria-pressed={personFilter === p}
-              className={`h-9 min-w-20 flex-1 rounded-full border px-3 text-sm font-semibold ${personFilter === p ? 'border-slate-800 bg-slate-800 text-white' : 'border-slate-300 bg-white text-slate-600'}`}
-              onClick={() => setPersonFilter(p)}
-            >
-              {p}
-            </button>
-          ))}
-        </div>
-        <select
-          aria-label="Sort"
-          className="h-9 shrink-0 rounded-full border border-slate-300 bg-white px-2 text-sm font-semibold text-slate-600"
-          value={sortOrder}
-          onChange={(e) => setSortOrder(e.target.value as SortOrder)}
-        >
-          {SORT_OPTIONS.map((o) => (
-            <option key={o.id} value={o.id}>
-              {o.label}
-            </option>
-          ))}
-        </select>
+      <div role="group" aria-label="Spent By" className="no-scrollbar flex items-center gap-2 overflow-x-auto">
+        {personFilters.map((p) => (
+          <button key={p} type="button" aria-pressed={personFilter === p} className={pill(personFilter === p)} onClick={() => setPersonFilter(p)}>
+            {p}
+          </button>
+        ))}
       </div>
 
       <section className="rounded-2xl border border-slate-200 bg-white p-4">
         <div className="flex items-center justify-between gap-3">
-          <p className="text-sm text-slate-500">{!rangeError && `${formatDate(start)} – ${formatDate(end)}`}</p>
+          <p className="flex min-w-0 items-center gap-2 text-sm font-medium text-slate-600">
+            <Calendar size={16} className="shrink-0 text-slate-400" aria-hidden />
+            {!rangeError && `${formatDate(start)} – ${formatDate(end)}`}
+          </p>
           <button
             type="button"
             aria-label="Refresh"
-            className="-m-2 p-2 text-slate-600"
+            className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 text-slate-600 active:bg-slate-100"
             onClick={() => {
               checkSession();
               load();
             }}
           >
-            <RefreshCw size={18} />
+            <RefreshCw size={16} />
           </button>
         </div>
-        <dl className="mt-3 grid grid-cols-2 gap-3">
+        <dl className="mt-3 grid grid-cols-2 gap-2">
           {stats.map((stat) => (
-            <div key={stat.label} className="min-w-0">
-              <dt className="text-xs text-slate-500">{stat.label}</dt>
-              <dd className={`text-lg font-bold break-words ${stat.color}`}>{result ? formatINR(stat.value) : '—'}</dd>
+            <div key={stat.label} className="min-w-0 rounded-xl border border-slate-100 bg-slate-50/50 p-3">
+              <dt className="text-xs font-medium text-slate-500">{stat.label}</dt>
+              <dd className={`mt-1 text-lg font-bold break-words tabular-nums max-[359px]:text-sm ${stat.color}`}>
+                {result ? formatINR(stat.value) : '—'}
+              </dd>
             </div>
           ))}
         </dl>
       </section>
 
-      {result && <PersonSummary people={people} selected={personFilter} />}
+      {result && <PersonSummary people={people} selected={personFilter} userName={userName} userPicture={userPicture} />}
       {result && <AccountBalances balances={result.balances} />}
       {result?.syncFailed && (
         <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">
