@@ -204,7 +204,7 @@ export default function AddExpense({ userName, reloadKey, onUpgrade }: Props) {
   return (
     <div className="space-y-4">
       <SmartEntry accounts={accounts ?? []} disabled={busy} onFill={fill} onUpgrade={onUpgrade} />
-      <form onSubmit={submit} className="space-y-4" noValidate>
+      <form onSubmit={submit} className="space-y-4 [&_input]:scroll-mb-40 [&_select]:scroll-mb-40" noValidate>
         {/* `top` is the height of the app header, so the two never overlap. */}
         <div
           ref={toggle}
@@ -318,21 +318,26 @@ export default function AddExpense({ userName, reloadKey, onUpgrade }: Props) {
           </div>
         )}
 
-        {error && (
-          <p role="alert" className="rounded-xl bg-red-50 p-3 text-sm text-red-800">
-            {error}
-          </p>
-        )}
-        {success && (
-          <p role="status" className="flex items-center gap-2 rounded-xl bg-emerald-50 p-3 text-sm text-emerald-900">
-            <CircleCheck size={18} /> {success}
-          </p>
-        )}
+        {/* Room for a message in the save bar, so it never hides the last field. */}
+        {(error || success) && <div className="h-16" />}
 
-        <button type="submit" className={`btn-primary ${TYPE_STYLES[type].button}`} disabled={busy || starting.loading}>
-          {busy ? <LoaderCircle className="animate-spin" size={20} /> : <Save size={20} />}
-          {busy ? 'Saving…' : `Save ${TYPE_STYLES[type].noun}`}
-        </button>
+        {/* Pinned on top of the bottom nav (h-16 plus its border). Hidden with the Add tab. */}
+        <div className="fixed inset-x-0 bottom-[calc(4rem+1px+env(safe-area-inset-bottom))] z-20 mx-auto max-w-md space-y-2 border-t border-slate-200/80 bg-white/95 px-4 py-3 backdrop-blur-sm">
+          {error && (
+            <p role="alert" className="rounded-xl bg-red-50 p-3 text-sm text-red-800">
+              {error}
+            </p>
+          )}
+          {success && (
+            <p role="status" className="flex items-center gap-2 rounded-xl bg-emerald-50 p-3 text-sm text-emerald-900">
+              <CircleCheck size={18} /> {success}
+            </p>
+          )}
+          <button type="submit" className={`btn-primary ${TYPE_STYLES[type].button}`} disabled={busy || starting.loading}>
+            {busy ? <LoaderCircle className="animate-spin" size={20} /> : <Save size={20} />}
+            {busy ? 'Saving…' : `Save ${TYPE_STYLES[type].noun}`}
+          </button>
+        </div>
       </form>
     </div>
   );

@@ -93,7 +93,10 @@ function Home({ session, sessionExpired }: { session: Session; sessionExpired: b
           </button>
         </header>
 
-        <main className="space-y-4 p-4 pb-[calc(6rem+env(safe-area-inset-bottom))]">
+        {/* The Add tab also has to clear the save bar above the nav. */}
+        <main
+          className={`space-y-4 p-4 ${tab === 'add' ? 'pb-[calc(10rem+env(safe-area-inset-bottom))]' : 'pb-[calc(6rem+env(safe-area-inset-bottom))]'}`}
+        >
           {setupError && (
             <div role="alert" className="rounded-xl bg-red-50 p-3 text-sm text-red-800">
               Could not open your spreadsheet: {setupError}{' '}
