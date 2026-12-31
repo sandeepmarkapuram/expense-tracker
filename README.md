@@ -35,13 +35,14 @@ The app asks for the `drive.file` scope, so it can only see files it created its
 
 ## Smart entry, receipts and privacy
 
-- Without a Gemini key, text is parsed and receipts are read (Tesseract, English) on the device. The OCR files are served by the app and cached after the first scan, so scanning then works offline.
-- With a key (Pro), the text or photo is sent from the browser to Google Gemini.
+- Without an AI key, or with "Offline / Local Only", text is parsed and receipts are read (Tesseract, English) on the device. The OCR files are served by the app and cached after the first scan, so scanning then works offline.
+- With a free-tier key (Pro), pick Google Gemini, Groq or OpenRouter in Settings. Typed text goes to that provider, then falls back to the on-device parser. Receipt photos go to Gemini, then OpenRouter (whichever have keys), then Tesseract. Keys stay in the browser; only the Gemini key can optionally be synced to the sheet. Model names are in `src/utils/aiProvider.ts`.
+- In History, swipe a transaction left (or hover with a mouse) to edit or delete it. Changing the date to another month moves the row to that tab.
 - Voice-to-text uses the browser's speech recognition, which may send audio to the browser maker.
 
 ## Free and Pro
 
-The gates are in `src/lib/plan.ts`. Pro covers voice entry, receipt scanning, Gemini, more than one active trip and trip PDF export. `Plan` is a preview switch: the user can edit it, so real billing needs a verified entitlement.
+The gates are in `src/lib/plan.ts`. Pro covers voice entry, receipt scanning, AI providers, more than one active trip and trip PDF export. `Plan` is a preview switch: the user can edit it, so real billing needs a verified entitlement.
 
 ## Known limits
 

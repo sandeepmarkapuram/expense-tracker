@@ -4,13 +4,17 @@ import { cleanNames, getSettings, loadSettings, saveSettings } from '../google/s
 import { refreshOnTap } from '../google/auth';
 import { errorMessage } from '../lib/format';
 import { PRO_FEATURES } from '../lib/plan';
-import type { Plan } from '../types';
+import { AI_PROVIDERS, type AiProvider, type Plan } from '../types';
+import { PROVIDERS } from '../utils/aiProvider';
 
 interface Draft {
   /** `original` is empty for newly added people */
   members: { original: string; name: string }[];
   plan: Plan;
+  aiProvider: AiProvider;
   geminiApiKey: string;
+  groqApiKey: string;
+  openrouterApiKey: string;
   syncKey: boolean;
 }
 
@@ -73,7 +77,18 @@ export default function SettingsDrawer({ onClose, onSaved }: { onClose: () => vo
     setError('');
     try {
       const geminiApiKey = draft.geminiApiKey.trim();
-      await saveSettings({ members: names, plan: draft.plan, geminiApiKey, syncKey: draft.syncKey && geminiApiKey !== '' }, renames);
+      await saveSettings(
+        {
+          members: names,
+          plan: draft.plan,
+          aiProvider: draft.aiProvider,
+          geminiApiKey,
+          groqApiKey: draft.groqApiKey.trim(),
+          openrouterApiKey: draft.openrouterApiKey.trim(),
+          syncKey: draft.syncKey && geminiApiKey !== '',
+        },
+        renames,
+      );
       onSaved();
       onClose();
     } catch (e) {
@@ -81,6 +96,8 @@ export default function SettingsDrawer({ onClose, onSaved }: { onClose: () => vo
       setBusy(false);
     }
   };
+
+  const provider = draft && draft.aiProvider !== 'local' ? PROVIDERS[draft.aiProvider] : null;
 
   return (
     <div role="dialog" aria-modal="true" aria-label="Settings" className="fixed inset-0 z-40 flex justify-center bg-slate-900/40">
@@ -138,29 +155,52 @@ export default function SettingsDrawer({ onClose, onSaved }: { onClose: () => vo
               </section>
 
               <section className="space-y-2">
-                <h3 className="text-sm font-semibold">Smart AI Boost (Gemini API Key)</h3>
-                <input
+                <h3 className="text-sm font-semibold">Smart AI Boost (Pro)</h3>
+                <select
                   className="field"
-                  type="password"
-                  autoComplete="off"
-                  placeholder="Optional"
-                  aria-label="Gemini API key"
-                  value={draft.geminiApiKey}
-                  onChange={(e) => update({ geminiApiKey: e.target.value })}
-                />
-                <label className="flex items-start gap-2 text-sm">
-                  <input
-                    type="checkbox"
-                    className="mt-1"
-                    checked={draft.syncKey}
-                    onChange={(e) => update({ syncKey: e.target.checked })}
-                  />
-                  <span>Also save the key in my sheet, for my other devices. Anyone you share the sheet with can read it.</span>
-                </label>
+                  aria-label="AI provider"
+                  value={draft.aiProvider}
+                  onChange={(e) => update({ aiProvider: e.target.value as AiProvider })}
+                >
+                  {AI_PROVIDERS.map((id) => (
+                    <option key={id} value={id}>
+                      {id === 'local' ? 'Offline / Local Only' : `${PROVIDERS[id].name} (Free Tier)`}
+                    </option>
+                  ))}
+                </select>
+                {provider && (
+                  <>
+                    <input
+                      key={draft.aiProvider}
+                      className="field"
+                      type="password"
+                      autoComplete="off"
+                      placeholder={`${provider.name} API key`}
+                      aria-label={`${provider.name} API key`}
+                      value={draft[provider.keyField]}
+                      onChange={(e) => update({ [provider.keyField]: e.target.value })}
+                    />
+                    <p className="text-xs text-slate-500">
+                      Free key, no credit card: {provider.keySite}. It stays on this device.
+                    </p>
+                  </>
+                )}
+                {draft.aiProvider === 'gemini' && (
+                  <label className="flex items-start gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      className="mt-1"
+                      checked={draft.syncKey}
+                      onChange={(e) => update({ syncKey: e.target.checked })}
+                    />
+                    <span>Also save the key in my sheet, for my other devices. Anyone you share the sheet with can read it.</span>
+                  </label>
+                )}
                 <p className="text-xs text-slate-500">
-                  With a key (Pro), your typed or spoken text and receipt photos are sent to Google Gemini. Without one,
-                  text and receipts are processed on this device. Voice-to-text is done by your browser, which may use its
-                  maker's servers. Get a key at aistudio.google.com.
+                  {provider
+                    ? 'Typed or spoken text goes to the chosen provider. Receipt photos go to Gemini, then OpenRouter, if you have saved their keys. Free tiers may use what you send to improve their models.'
+                    : 'Text and receipts are read on this device.'}{' '}
+                  Voice-to-text is done by your browser, which may use its maker's servers.
                 </p>
               </section>
 

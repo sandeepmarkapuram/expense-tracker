@@ -2,7 +2,7 @@
 import type { BankAccount, TransactionType } from '../types';
 import { TRANSACTION_TYPES } from '../types';
 import { fromISODate, isValidDate, toISODate } from '../lib/dates';
-import { geminiJson } from './gemini';
+import { aiJson, textAttempts, type AiConfig } from './aiProvider';
 
 /** Only the fields that were recognised; the rest of the form is left alone. */
 export interface ParsedEntry {
@@ -179,9 +179,9 @@ const SCHEMA = {
   required: ['type'],
 };
 
-async function parseWithGemini(input: string, apiKey: string, context: ParserContext): Promise<ParsedEntry> {
+function buildPrompt(input: string, context: ParserContext): string {
   const today = context.today ?? new Date();
-  const prompt = [
+  return [
     'Extract one personal finance transaction from the text below. Currency is INR.',
     `Today is ${toISODate(today)} (${WEEKDAYS[today.getDay()]}). Resolve relative dates against it.`,
     `People: ${JSON.stringify(context.members)}. Set spentBy only if one of them is named as doing it.`,
@@ -189,8 +189,9 @@ async function parseWithGemini(input: string, apiKey: string, context: ParserCon
     'particulars is a short description of what it was for. Omit any field the text does not say.',
     `Text: ${JSON.stringify(input)}`,
   ].join('\n');
-  const data = await geminiJson(apiKey, prompt, SCHEMA);
+}
 
+function toEntry(data: Record<string, unknown>, context: ParserContext): ParsedEntry {
   // The model's answer is checked like any other input.
   const word = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
   const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
@@ -212,17 +213,21 @@ async function parseWithGemini(input: string, apiKey: string, context: ParserCon
   };
 }
 
-/** Uses Gemini when a key is given, and the local rules otherwise or if the call fails. */
+/** An answer with no usable field counts as a failed one. */
+function usableEntry(data: Record<string, unknown>, context: ParserContext): ParsedEntry | null {
+  const entry = toEntry(data, context);
+  return entry.amount !== undefined || entry.particulars ? entry : null;
+}
+
+/** Uses the chosen AI provider when it has a key, and the local rules otherwise or if it fails. */
 export async function parseEntry(
   input: string,
   context: ParserContext,
-  apiKey?: string,
+  ai: AiConfig,
 ): Promise<{ entry: ParsedEntry; warning?: string }> {
-  if (!apiKey) return { entry: parseLocally(input, context) };
-  try {
-    return { entry: await parseWithGemini(input, apiKey, context) };
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : 'request failed';
-    return { entry: parseLocally(input, context), warning: `Gemini unavailable (${reason}). Used on-device parsing.` };
-  }
+  const attempts = textAttempts(ai);
+  if (attempts.length === 0) return { entry: parseLocally(input, context) };
+  const { value, failure } = await aiJson(attempts, buildPrompt(input, context), SCHEMA, (data) => usableEntry(data, context));
+  if (value) return { entry: value };
+  return { entry: parseLocally(input, context), warning: `${failure} Used on-device parsing.` };
 }

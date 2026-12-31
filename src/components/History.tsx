@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Download, Eye, LoaderCircle, RefreshCw } from 'lucide-react';
-import { deleteTransaction, fetchHistory, type HistoryResult } from '../google/sheets';
+import { deleteTransaction, fetchHistory, updateTransaction, type HistoryResult } from '../google/sheets';
 import { refreshOnTap } from '../google/auth';
 import { currentMonth, currentWeek, formatDate, isValidDate, MAX_DATE, MIN_DATE } from '../lib/dates';
 import { errorMessage, formatINR, listPeople, summarize, summarizeByPerson } from '../lib/format';
@@ -9,8 +9,9 @@ import PdfModal from './PdfModal';
 import AccountBalances from './AccountBalances';
 import PersonSummary from './PersonSummary';
 import SwipeRow from './SwipeRow';
+import EditTransaction from './EditTransaction';
 import { useSettings } from '../google/settings';
-import { TRANSACTION_TYPES, type SheetTransaction, type Spender, type TransactionType } from '../types';
+import { TRANSACTION_TYPES, type SheetTransaction, type Spender, type Transaction, type TransactionType } from '../types';
 
 const FILTERS = [
   { id: 'week', label: 'Weekly' },
@@ -32,10 +33,10 @@ const rowKey = (t: SheetTransaction) => `${t.tabName}:${t.rowNumber}`;
 interface Props {
   userName: string;
   reloadKey: number;
-  onDeleted: () => void;
+  onChanged: () => void;
 }
 
-export default function History({ userName, reloadKey, onDeleted }: Props) {
+export default function History({ userName, reloadKey, onChanged }: Props) {
   const [filter, setFilter] = useState<Filter>('week');
   const [typeFilter, setTypeFilter] = useState<(typeof TYPE_FILTERS)[number]>('All');
   const [personFilter, setPersonFilter] = useState<Spender | 'All'>('All');
@@ -50,6 +51,7 @@ export default function History({ userName, reloadKey, onDeleted }: Props) {
   const [active, setActive] = useState<{ key: string; mode: 'swiped' | 'confirm' } | null>(null);
   const [deletingKey, setDeletingKey] = useState('');
   const [deleteError, setDeleteError] = useState('');
+  const [editing, setEditing] = useState<SheetTransaction | null>(null);
   const [toast, setToast] = useState('');
   const { members } = useSettings();
 
@@ -118,7 +120,23 @@ export default function History({ userName, reloadKey, onDeleted }: Props) {
     setDeletingKey('');
     if (!deleted) return;
     setToast(data && !data.syncFailed ? 'Transaction deleted & balance updated' : 'Transaction deleted');
-    onDeleted();
+    onChanged();
+  };
+
+  /** Throws when nothing was saved, so the form stays open with what was typed. */
+  const save = async (original: SheetTransaction, updated: Transaction) => {
+    setDeleteError('');
+    setToast('');
+    try {
+      await updateTransaction(original, updated);
+    } catch (e) {
+      await latestLoad.current(true);
+      throw e;
+    }
+    const data = await latestLoad.current(true);
+    setEditing(null);
+    setToast(data && !data.syncFailed ? 'Transaction updated & balance synced' : 'Transaction updated');
+    onChanged();
   };
 
   const closePreview = useCallback(() => setPreview(null), []);
@@ -308,6 +326,11 @@ export default function History({ userName, reloadKey, onDeleted }: Props) {
                 onClose={() => setActive(null)}
                 onAskDelete={() => setActive({ key, mode: 'confirm' })}
                 onDelete={() => remove(e)}
+                onEdit={() => {
+                  refreshOnTap();
+                  setActive(null);
+                  setEditing(e);
+                }}
               >
                 <div className="min-w-0 flex-1">
                   <p className="font-medium break-words">{e.particulars}</p>
@@ -335,6 +358,10 @@ export default function History({ userName, reloadKey, onDeleted }: Props) {
         >
           {toast}
         </p>
+      )}
+
+      {editing && (
+        <EditTransaction transaction={editing} onSave={(updated) => save(editing, updated)} onClose={() => setEditing(null)} />
       )}
 
       {preview && <PdfModal url={preview.url} fileName={preview.fileName} onClose={closePreview} />}

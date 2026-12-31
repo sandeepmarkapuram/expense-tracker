@@ -460,6 +460,42 @@ export function fetchMonthStart(date: string): Promise<MonthStart> {
   });
 }
 
+/** Appends to the date's month tab. `alsoRequests` run in the same atomic request. */
+async function appendToMonth(id: string, transaction: Transaction, alsoRequests: object[] = []) {
+  const tab = monthTabName(transaction.date);
+  const row = [
+    dateCell(transaction.date),
+    text(transaction.particulars),
+    amountCell(transaction.amount),
+    text(transaction.mode),
+    text(transaction.bankAccount),
+    text(transaction.type),
+    text(transaction.spentBy),
+  ];
+
+  const write = async () => {
+    const tabs = await listTabs(id);
+    const existing = tabs.get(tab);
+    if (existing !== undefined) {
+      await addMissingHeaders(id, tabs, [tab]);
+      await batchUpdate(id, [appendRow(existing, row), ...alsoRequests]);
+      return;
+    }
+    // Tab, headers and first row go in one atomic request. The id is derived
+    // from the month (Jan 2027 -> 202701).
+    const sheetId = Number(transaction.date.slice(0, 4) + transaction.date.slice(5, 7));
+    await batchUpdate(id, [...createTab(sheetId, tab, MONTH_HEADERS), appendRow(sheetId, row), ...alsoRequests]);
+  };
+
+  try {
+    await write();
+  } catch (error) {
+    // Another device may have created the tab in between; look again once.
+    if (!(error instanceof ApiError && error.status === 400)) throw error;
+    await write();
+  }
+}
+
 /** `openings` is given for the first entry of a month and is saved before the transaction. */
 export function addTransaction(transaction: Transaction, openings?: Record<string, number>): Promise<void> {
   return withSpreadsheet(async (id) => {
@@ -468,38 +504,7 @@ export function addTransaction(transaction: Transaction, openings?: Record<strin
       if (syncError) throw syncError;
     }
 
-    const tab = monthTabName(transaction.date);
-    const row = [
-      dateCell(transaction.date),
-      text(transaction.particulars),
-      amountCell(transaction.amount),
-      text(transaction.mode),
-      text(transaction.bankAccount),
-      text(transaction.type),
-      text(transaction.spentBy),
-    ];
-
-    const write = async () => {
-      const tabs = await listTabs(id);
-      const existing = tabs.get(tab);
-      if (existing !== undefined) {
-        await addMissingHeaders(id, tabs, [tab]);
-        await batchUpdate(id, [appendRow(existing, row)]);
-        return;
-      }
-      // Tab, headers and first row go in one atomic request. The id is derived
-      // from the month (Jan 2027 -> 202701).
-      const sheetId = Number(transaction.date.slice(0, 4) + transaction.date.slice(5, 7));
-      await batchUpdate(id, [...createTab(sheetId, tab, MONTH_HEADERS), appendRow(sheetId, row)]);
-    };
-
-    try {
-      await write();
-    } catch (error) {
-      // Another device may have created the tab in between; look again once.
-      if (!(error instanceof ApiError && error.status === 400)) throw error;
-      await write();
-    }
+    await appendToMonth(id, transaction);
 
     // The entry is saved. Reporting a failure now would invite a duplicate;
     // the next refresh of History syncs the balances.
@@ -538,10 +543,10 @@ export function fetchHistory(range: DateRange): Promise<HistoryResult> {
   });
 }
 
-// ---- deleting ----
+// ---- editing and deleting ----
 
-/** Removes the whole row, so no blank gap is left behind. */
-export async function deleteExpenseRow(spreadsheetId: string, tabName: string, rowNumber: number): Promise<void> {
+/** The requests that remove a whole row, so no blank gap is left behind. */
+async function deleteRowRequests(spreadsheetId: string, tabName: string, rowNumber: number): Promise<object[]> {
   // Row 1 holds the headers.
   if (!Number.isInteger(rowNumber) || rowNumber < 2) throw new Error('That is not a transaction row.');
   const data = await googleFetch<{
@@ -551,11 +556,44 @@ export async function deleteExpenseRow(spreadsheetId: string, tabName: string, r
   if (!sheet) throw new Error(`The "${tabName}" tab is no longer in your sheet.`);
 
   const { sheetId } = sheet;
-  await batchUpdate(spreadsheetId, [
+  return [
     // Sheets refuses to delete the only row below a frozen header.
     ...((sheet.gridProperties?.rowCount ?? 0) <= 2 ? [{ appendDimension: { sheetId, dimension: 'ROWS', length: 1 } }] : []),
     { deleteDimension: { range: { sheetId, dimension: 'ROWS', startIndex: rowNumber - 1, endIndex: rowNumber } } },
-  ]);
+  ];
+}
+
+export async function deleteExpenseRow(spreadsheetId: string, tabName: string, rowNumber: number): Promise<void> {
+  await batchUpdate(spreadsheetId, await deleteRowRequests(spreadsheetId, tabName, rowNumber));
+}
+
+/** A leading apostrophe keeps USER_ENTERED from reading text as a formula, number or date. */
+const literal = (value: string) => (value === '' ? '' : `'${value}`);
+
+/** Rewrites a row in place, or moves it when the new date belongs to another month. */
+export async function updateExpenseRow(
+  spreadsheetId: string,
+  originalTabName: string,
+  rowNumber: number,
+  updated: Transaction,
+): Promise<void> {
+  const expense = { ...updated, spentBy: updated.spentBy === UNSPECIFIED ? '' : updated.spentBy };
+  if (parseMonthTab(originalTabName) !== expense.date.slice(0, 7)) {
+    // One request for the append and the delete: never a duplicate or a lost row.
+    await appendToMonth(spreadsheetId, expense, await deleteRowRequests(spreadsheetId, originalTabName, rowNumber));
+    return;
+  }
+  const range = encodeURIComponent(a1(originalTabName, `A${rowNumber}:G${rowNumber}`));
+  const row = [
+    expense.date,
+    literal(expense.particulars),
+    expense.amount,
+    literal(expense.mode),
+    literal(expense.bankAccount),
+    literal(expense.type),
+    literal(expense.spentBy),
+  ];
+  await googleFetch(`${SHEETS}/${spreadsheetId}/values/${range}?valueInputOption=USER_ENTERED`, { values: [row] }, 'PUT');
 }
 
 /** Whether a sheet row still holds the transaction that was shown to the user. */
@@ -572,20 +610,29 @@ function isSameRow(row: unknown[], t: Transaction): boolean {
   );
 }
 
-/** Deletes a fetched transaction. Balances are brought up to date by the next fetchHistory. */
-export function deleteTransaction(transaction: SheetTransaction): Promise<void> {
-  const { tabName, rowNumber } = transaction;
-  // Queued with the balance syncs, so none of them reads the sheet halfway through.
+/**
+ * Runs a change to a fetched row after checking it is still where it was. Queued
+ * with the balance syncs, so none of them reads the sheet halfway through.
+ */
+function changeRow(original: SheetTransaction, change: (id: string) => Promise<void>): Promise<void> {
+  const { tabName, rowNumber } = original;
   const run = syncQueue.then(() =>
     withSpreadsheet(async (id) => {
       // The sheet may have changed since the fetch (hand edit, another device).
       const [rows] = await readRows(id, [tabName], `A${rowNumber}:G${rowNumber}`);
-      if (!isSameRow(rows[0] ?? [], transaction)) {
-        throw new Error('Your sheet changed since this list was loaded, so nothing was deleted. Please try again.');
+      if (!isSameRow(rows[0] ?? [], original)) {
+        throw new Error('Your sheet changed since this list was loaded, so nothing was changed. Close any open form and try again.');
       }
-      await deleteExpenseRow(id, tabName, rowNumber);
+      await change(id);
     }),
   );
   syncQueue = run.catch(() => {});
   return run;
 }
+
+// Balances are brought up to date by the next fetchHistory.
+export const deleteTransaction = (original: SheetTransaction) =>
+  changeRow(original, (id) => deleteExpenseRow(id, original.tabName, original.rowNumber));
+
+export const updateTransaction = (original: SheetTransaction, updated: Transaction) =>
+  changeRow(original, (id) => updateExpenseRow(id, original.tabName, original.rowNumber, updated));

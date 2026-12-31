@@ -10,12 +10,17 @@ export class ApiError extends Error {
 }
 
 /** fetch() with the bearer token; retries once with a fresh token after a 401. */
-export async function googleFetch<T>(url: string, body?: unknown, retried = false): Promise<T> {
+export async function googleFetch<T>(
+  url: string,
+  body?: unknown,
+  method = body === undefined ? 'GET' : 'POST',
+  retried = false,
+): Promise<T> {
   const token = await ensureToken();
   let res: Response;
   try {
     res = await fetch(url, {
-      method: body === undefined ? 'GET' : 'POST',
+      method,
       headers: {
         Authorization: `Bearer ${token}`,
         ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
@@ -28,7 +33,7 @@ export async function googleFetch<T>(url: string, body?: unknown, retried = fals
   }
   if (res.status === 401 && !retried) {
     expireToken();
-    return googleFetch<T>(url, body, true);
+    return googleFetch<T>(url, body, method, true);
   }
   if (!res.ok) {
     const detail = await res.json().catch(() => null);

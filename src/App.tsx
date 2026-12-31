@@ -20,8 +20,8 @@ function Home({ session, needsReauth }: { session: Session; needsReauth: boolean
   const [tab, setTab] = useState<'add' | 'history' | 'trips'>('add');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
-  /** Lets the Add tab, which stays mounted, re-read balances after a delete */
-  const [deletions, setDeletions] = useState(0);
+  /** Lets the Add tab, which stays mounted, re-read balances after an edit or delete */
+  const [changes, setChanges] = useState(0);
   const [setupError, setSetupError] = useState('');
   const { profile, spreadsheetId } = session;
 
@@ -111,10 +111,10 @@ function Home({ session, needsReauth }: { session: Session; needsReauth: boolean
         )}
         {/* Kept mounted so a half-typed expense survives a visit to History. */}
         <div hidden={tab !== 'add'}>
-          <AddExpense userName={profile.name} reloadKey={reloadKey + deletions} onUpgrade={() => setSettingsOpen(true)} />
+          <AddExpense userName={profile.name} reloadKey={reloadKey + changes} onUpgrade={() => setSettingsOpen(true)} />
         </div>
         {tab === 'history' && (
-          <History userName={profile.name} reloadKey={reloadKey} onDeleted={() => setDeletions((n) => n + 1)} />
+          <History userName={profile.name} reloadKey={reloadKey} onChanged={() => setChanges((n) => n + 1)} />
         )}
         {tab === 'trips' && (
           <Trips userName={profile.name} reloadKey={reloadKey} onUpgrade={() => setSettingsOpen(true)} />

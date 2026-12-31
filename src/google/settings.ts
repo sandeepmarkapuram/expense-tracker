@@ -1,7 +1,7 @@
 // Settings live in the "Settings" tab (Key | Value) of the user's own sheet,
 // with a localStorage copy for instant start-up.
 import { useSyncExternalStore } from 'react';
-import { UNSPECIFIED, type Plan, type Settings } from '../types';
+import { AI_PROVIDERS, UNSPECIFIED, type Plan, type Settings } from '../types';
 import { getAuthState } from './auth';
 import {
   batchUpdate,
@@ -18,7 +18,13 @@ const TAB = 'Settings';
 const TAB_ID = 3;
 const HEADERS = ['Key', 'Value'];
 const CACHE_KEY = 'expense-tracker:settings';
-const GEMINI_KEY = 'expense-tracker:gemini-key';
+/** Kept apart from the cached settings; none of these but an opted-in Gemini key reaches the sheet. */
+const DEVICE_KEYS = {
+  geminiApiKey: 'expense-tracker:gemini-key',
+  groqApiKey: 'expense-tracker:groq-key',
+  openrouterApiKey: 'expense-tracker:openrouter-key',
+} as const;
+const PROVIDER_KEY = 'expense-tracker:ai-provider';
 
 export const firstName = (fullName: string) => fullName.trim().split(/\s+/)[0]?.replace(/,/g, '') || 'Me';
 
@@ -46,10 +52,17 @@ function parseMembers(value: string): string[] {
 
 function initial(): Settings {
   const name = getAuthState().session?.profile.name ?? '';
-  const defaults: Settings = { members: [firstName(name)], plan: 'free', geminiApiKey: '', syncKey: false };
+  const stored = localStorage.getItem(PROVIDER_KEY);
+  const device = {
+    aiProvider: AI_PROVIDERS.find((p) => p === stored) ?? 'gemini',
+    geminiApiKey: localStorage.getItem(DEVICE_KEYS.geminiApiKey) ?? '',
+    groqApiKey: localStorage.getItem(DEVICE_KEYS.groqApiKey) ?? '',
+    openrouterApiKey: localStorage.getItem(DEVICE_KEYS.openrouterApiKey) ?? '',
+  };
+  const defaults: Settings = { members: [firstName(name)], plan: 'free', syncKey: false, ...device };
   try {
     const cached = JSON.parse(localStorage.getItem(CACHE_KEY) ?? 'null') as Partial<Settings> | null;
-    return { ...defaults, ...cached, geminiApiKey: localStorage.getItem(GEMINI_KEY) ?? '' };
+    return { ...defaults, ...cached, ...device };
   } catch {
     return defaults;
   }
@@ -66,10 +79,15 @@ export function getSettings(): Settings {
 
 function publish(settings: Settings) {
   state = { sub: getAuthState().session?.profile.sub ?? '', settings };
-  const { geminiApiKey, ...cached } = settings;
+  const { aiProvider, geminiApiKey, groqApiKey, openrouterApiKey, ...cached } = settings;
   localStorage.setItem(CACHE_KEY, JSON.stringify(cached));
-  if (geminiApiKey) localStorage.setItem(GEMINI_KEY, geminiApiKey);
-  else localStorage.removeItem(GEMINI_KEY);
+  localStorage.setItem(PROVIDER_KEY, aiProvider);
+  const keys = { geminiApiKey, groqApiKey, openrouterApiKey };
+  for (const [name, storageKey] of Object.entries(DEVICE_KEYS)) {
+    const value = keys[name as keyof typeof keys];
+    if (value) localStorage.setItem(storageKey, value);
+    else localStorage.removeItem(storageKey);
+  }
   listeners.forEach((listener) => listener());
 }
 
@@ -138,7 +156,7 @@ export function loadSettings(): Promise<void> {
       if (Object.keys(missing).length > 0) await writeSettingRows(id, missing);
 
       const sheetKey = values.get('GeminiApiKey')?.value ?? '';
-      publish({ members, plan, geminiApiKey: sheetKey || local.geminiApiKey, syncKey: sheetKey !== '' });
+      publish({ ...local, members, plan, geminiApiKey: sheetKey || local.geminiApiKey, syncKey: sheetKey !== '' });
     }),
   );
 }

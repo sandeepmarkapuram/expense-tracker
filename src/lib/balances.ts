@@ -96,18 +96,21 @@ export function computeBalances(ledger: Ledger, overrides?: Overrides) {
   const rows = new Map<string, MonthBalance>();
   for (const account of ledger.accounts) {
     let running = paise(ledger.baseline.get(account) ?? 0);
-    let previousStoredClosing: number | null = null;
+    // What an untouched opening would equal: the last stored closing, or the
+    // baseline before any. Months without a stored row yet leave it as it is, so
+    // a transaction moved into one still carries forward.
+    let previousStoredClosing = running;
     for (const month of months) {
       const row = stored.get(key(month, account));
       const typed = overrides?.month === month ? overrides.openings[account] : undefined;
       let opening = running;
       if (typed !== undefined) opening = paise(typed);
       else if (row && row.opening !== null) {
-        const carried = previousStoredClosing !== null && paise(row.opening) === previousStoredClosing;
+        const carried = paise(row.opening) === previousStoredClosing;
         if (!carried) opening = paise(row.opening);
       }
       running = opening + net(flowFor(account, ledger.transactions.filter((t) => monthOf(t.date) === month)));
-      previousStoredClosing = row && row.closing !== null ? paise(row.closing) : null;
+      if (row && row.closing !== null) previousStoredClosing = paise(row.closing);
       rows.set(key(month, account), { month, account, opening: opening / 100, closing: running / 100 });
     }
   }

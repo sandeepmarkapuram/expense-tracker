@@ -1,6 +1,6 @@
-// On-device OCR with Tesseract, or Gemini when the user has added a key.
+// AI vision when the user has added a key, else (or after it fails) on-device OCR with Tesseract.
 import { isValidDate } from '../lib/dates';
-import { geminiJson } from './gemini';
+import { aiJson, visionAttempts, type AiConfig, type Attempt } from './aiProvider';
 import { parseReceipt, type Receipt } from './receiptParser';
 
 // Served by this app (see scripts/copy-ocr-assets.mjs), so no CDN is involved.
@@ -20,20 +20,25 @@ async function prepare(file: File): Promise<HTMLCanvasElement> {
   return canvas;
 }
 
-async function readWithGemini(canvas: HTMLCanvasElement, apiKey: string): Promise<Receipt> {
-  const data = await geminiJson(
-    apiKey,
+function toReceipt(data: Record<string, unknown>): Receipt | null {
+  const merchant = typeof data.merchant === 'string' ? data.merchant.trim().slice(0, 80) : '';
+  const date = typeof data.date === 'string' && isValidDate(data.date) ? data.date : undefined;
+  const total = Math.round(Number(data.total) * 100) / 100;
+  if (!merchant && !date && !(total > 0)) return null;
+  return { particulars: merchant || undefined, date, amount: total > 0 ? total : undefined };
+}
+
+function readWithAi(canvas: HTMLCanvasElement, attempts: Attempt[]) {
+  return aiJson(
+    attempts,
     'Read this bill or payment screenshot. Give the merchant name, the bill date as YYYY-MM-DD (the image uses day-first dates) and the total amount payable. Omit anything not visible.',
     {
       type: 'OBJECT',
       properties: { merchant: { type: 'STRING' }, date: { type: 'STRING' }, total: { type: 'NUMBER' } },
     },
+    toReceipt,
     { mimeType: 'image/jpeg', data: canvas.toDataURL('image/jpeg', 0.85).split(',')[1] },
   );
-  const merchant = typeof data.merchant === 'string' ? data.merchant.trim().slice(0, 80) : '';
-  const date = typeof data.date === 'string' && isValidDate(data.date) ? data.date : undefined;
-  const total = Math.round(Number(data.total) * 100) / 100;
-  return { particulars: merchant || undefined, date, amount: total > 0 ? total : undefined };
 }
 
 async function readWithTesseract(canvas: HTMLCanvasElement, onProgress: (fraction: number) => void): Promise<Receipt> {
@@ -59,17 +64,16 @@ async function readWithTesseract(canvas: HTMLCanvasElement, onProgress: (fractio
 
 export async function scanReceipt(
   file: File,
-  apiKey: string | undefined,
+  ai: AiConfig,
   onProgress: (fraction: number) => void,
 ): Promise<{ receipt: Receipt; warning?: string }> {
   const canvas = await prepare(file);
   let warning: string | undefined;
-  if (apiKey) {
-    try {
-      return { receipt: await readWithGemini(canvas, apiKey) };
-    } catch (error) {
-      warning = `Gemini unavailable (${error instanceof Error ? error.message : 'request failed'}). Used on-device OCR.`;
-    }
+  const attempts = visionAttempts(ai);
+  if (attempts.length > 0) {
+    const { value, failure } = await readWithAi(canvas, attempts);
+    if (value) return { receipt: value };
+    warning = `${failure} Used on-device OCR.`;
   }
   return { receipt: await readWithTesseract(canvas, onProgress), warning };
 }

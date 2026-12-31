@@ -11,12 +11,19 @@ export type Spender = string;
 
 export type Plan = 'free' | 'pro';
 
+export const AI_PROVIDERS = ['gemini', 'groq', 'openrouter', 'local'] as const;
+export type AiProvider = (typeof AI_PROVIDERS)[number];
+
 export interface Settings {
   members: string[];
   plan: Plan;
-  /** Optional; enables Gemini parsing */
+  /** Which AI service reads typed text; 'local' sends nothing anywhere */
+  aiProvider: AiProvider;
+  /** API keys; kept on this device */
   geminiApiKey: string;
-  /** Whether the key is also stored in the sheet, for use on other devices */
+  groqApiKey: string;
+  openrouterApiKey: string;
+  /** Whether the Gemini key is also stored in the sheet, for use on other devices */
   syncKey: boolean;
 }
 
