@@ -1,7 +1,7 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { LoaderCircle, Save, X } from 'lucide-react';
 import { listBankAccounts } from '../google/sheets';
-import { refreshOnTap } from '../google/auth';
+import { checkSession, getAuthState, subscribe } from '../google/auth';
 import { useSettings } from '../google/settings';
 import { isValidDate, MAX_DATE, MIN_DATE } from '../lib/dates';
 import { errorMessage } from '../lib/format';
@@ -43,12 +43,17 @@ export default function EditTransaction({ transaction, onSave, onClose }: Props)
   const mode = type === 'Withdraw' ? '' : modeOptions.includes(chosenMode) ? chosenMode : modeOptions[0];
   const needsBank = mode !== 'Cash';
 
+  const { sessionExpired } = useSyncExternalStore(subscribe, getAuthState);
   useEffect(() => {
+    if (sessionExpired) return;
     listBankAccounts().then(
       (list) => setAccounts(list.map((a) => a.label)),
-      (e) => setError(`Could not load bank accounts: ${errorMessage(e)}`),
+      (e) => {
+        const message = errorMessage(e);
+        if (message) setError(`Could not load bank accounts: ${message}`);
+      },
     );
-  }, []);
+  }, [sessionExpired]);
 
   useEffect(() => {
     document.body.style.overflow = 'hidden';
@@ -64,7 +69,7 @@ export default function EditTransaction({ transaction, onSave, onClose }: Props)
     if (!particulars.trim()) return setError('Enter the particulars.');
     if (!(value > 0)) return setError('Enter an amount greater than zero.');
     if (needsBank && !bank) return setError('Select a bank account.');
-    refreshOnTap();
+    checkSession();
     setBusy(true);
     setError('');
     try {

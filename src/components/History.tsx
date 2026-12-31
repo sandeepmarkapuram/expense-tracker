@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Download, Eye, LoaderCircle, RefreshCw } from 'lucide-react';
 import { deleteTransaction, fetchHistory, updateTransaction, type HistoryResult } from '../google/sheets';
-import { refreshOnTap } from '../google/auth';
+import { checkSession } from '../google/auth';
 import { currentMonth, currentWeek, formatDate, formatTime, isValidDate, MAX_DATE, MIN_DATE } from '../lib/dates';
 import { errorMessage, formatINR, listPeople, summarize, summarizeByPerson } from '../lib/format';
 import { buildReport, reportFileName, type Report } from '../lib/pdf';
@@ -105,7 +105,7 @@ export default function History({ userName, reloadKey, onChanged }: Props) {
   }, [toast]);
 
   const remove = async (transaction: SheetTransaction) => {
-    refreshOnTap();
+    checkSession();
     setActive(null);
     setDeleteError('');
     setToast('');
@@ -203,7 +203,7 @@ export default function History({ userName, reloadKey, onChanged }: Props) {
             aria-pressed={filter === f.id}
             className={`h-10 rounded-lg text-sm font-semibold ${filter === f.id ? 'bg-white shadow-sm' : 'text-slate-600'}`}
             onClick={() => {
-              refreshOnTap();
+              checkSession();
               setFilter(f.id);
             }}
           >
@@ -280,7 +280,7 @@ export default function History({ userName, reloadKey, onChanged }: Props) {
             aria-label="Refresh"
             className="-m-2 p-2 text-slate-600"
             onClick={() => {
-              refreshOnTap();
+              checkSession();
               load();
             }}
           >
@@ -347,7 +347,7 @@ export default function History({ userName, reloadKey, onChanged }: Props) {
                 onAskDelete={() => setActive({ key, mode: 'confirm' })}
                 onDelete={() => remove(e)}
                 onEdit={() => {
-                  refreshOnTap();
+                  checkSession();
                   setActive(null);
                   setEditing(e);
                 }}

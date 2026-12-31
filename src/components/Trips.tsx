@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { ChevronRight, LoaderCircle, Lock, Plus, X } from 'lucide-react';
 import { createTrip, fetchTrips, type TripData } from '../google/trips';
-import { refreshOnTap } from '../google/auth';
+import { checkSession } from '../google/auth';
 import { cleanNames, useSettings } from '../google/settings';
 import { errorMessage } from '../lib/format';
 import { toISODate } from '../lib/dates';
@@ -63,7 +63,7 @@ export default function Trips({ userName, reloadKey, onUpgrade }: Props) {
     const participants = cleanNames([...people, person]);
     if (!name.trim()) return setFormError('Name the trip or group.');
     if (participants.length < 2) return setFormError('Add at least 2 people.');
-    refreshOnTap();
+    checkSession();
     setBusy(true);
     setFormError('');
     try {
@@ -194,7 +194,7 @@ export default function Trips({ userName, reloadKey, onUpgrade }: Props) {
               type="button"
               className="flex w-full items-center gap-3 rounded-xl border border-slate-200 bg-white p-3 text-left"
               onClick={() => {
-                refreshOnTap();
+                checkSession();
                 setOpenId(t.id);
               }}
             >

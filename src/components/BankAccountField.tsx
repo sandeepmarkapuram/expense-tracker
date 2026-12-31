@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { LoaderCircle, Plus, X } from 'lucide-react';
 import type { BankAccount } from '../types';
 import { addBankAccount } from '../google/sheets';
-import { refreshOnTap } from '../google/auth';
+import { checkSession } from '../google/auth';
 import { errorMessage } from '../lib/format';
 
 interface Props {
@@ -37,7 +37,7 @@ export default function BankAccountField({ accounts, loadError, onRetry, value, 
     if (!/^\d{4}$/.test(last4)) return setError('Enter exactly 4 digits.');
     const openingBalance = Math.round(Number(opening) * 100) / 100;
     if (!Number.isFinite(openingBalance)) return setError('Enter a valid opening balance.');
-    refreshOnTap();
+    checkSession();
     setBusy(true);
     setError('');
     try {

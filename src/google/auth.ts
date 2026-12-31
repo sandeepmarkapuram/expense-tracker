@@ -17,12 +17,12 @@ export interface Session {
 
 export interface AuthState {
   session: Session | null;
-  /** True when a token refresh failed and the user has to tap to reconnect. */
-  needsReauth: boolean;
+  /** True when the access token has run out and the user has to tap to reconnect. */
+  sessionExpired: boolean;
 }
 
 export class ReauthRequiredError extends Error {
-  constructor(message = 'Your Google session expired. Tap Reconnect and try again.') {
+  constructor(message = 'Your Google session expired.') {
     super(message);
     this.name = 'ReauthRequiredError';
   }
@@ -37,7 +37,13 @@ function load(): Session | null {
   }
 }
 
-let state: AuthState = { session: load(), needsReauth: false };
+const isFresh = (session: Session) => !!session.accessToken && Date.now() < session.expiresAt - EXPIRY_MARGIN_MS;
+
+function stateFor(session: Session | null): AuthState {
+  return { session, sessionExpired: !!session && !isFresh(session) };
+}
+
+let state: AuthState = stateFor(load());
 const listeners = new Set<() => void>();
 
 function setState(next: AuthState) {
@@ -59,7 +65,7 @@ export function subscribe(listener: () => void) {
 // Keep several open tabs in step (sign-out, refreshed token).
 window.addEventListener('storage', (event) => {
   if (event.key !== STORAGE_KEY) return;
-  state = { session: load(), needsReauth: false };
+  state = stateFor(load());
   listeners.forEach((listener) => listener());
 });
 
@@ -82,7 +88,7 @@ export function waitForGis(timeoutMs = 10_000): Promise<void> {
 }
 
 /** Opens the Google popup. Must run synchronously inside a tap for strict popup blockers. */
-function requestToken(options: { prompt: string; loginHint?: string }) {
+export function requestGoogleToken(options: { prompt: string; loginHint?: string }) {
   return new Promise<google.accounts.oauth2.TokenResponse>((resolve, reject) => {
     const client = google.accounts.oauth2.initTokenClient({
       client_id: CLIENT_ID,
@@ -126,65 +132,59 @@ export async function signIn(): Promise<void> {
   if (!gisLoaded()) {
     await waitForGis();
   }
-  const response = await requestToken({ prompt: 'select_account' });
+  const response = await requestGoogleToken({ prompt: 'select_account' });
   const profile = await fetchProfile(response.access_token);
   setState({
     session: { profile, accessToken: response.access_token, expiresAt: expiryFrom(response) },
-    needsReauth: false,
+    sessionExpired: false,
   });
 }
 
 export function signOut() {
-  refreshing = null;
-  setState({ session: null, needsReauth: false });
+  setState({ session: null, sessionExpired: false });
 }
 
-let refreshing: Promise<string> | null = null;
-
-async function refresh(current: Session): Promise<string> {
-  try {
-    if (!gisLoaded()) await waitForGis();
-    const response = await requestToken({ prompt: '', loginHint: current.profile.email });
-    const profile = await fetchProfile(response.access_token);
-    if (profile.sub !== current.profile.sub) {
-      throw new Error(`Please reconnect with ${current.profile.email}.`);
-    }
-    // The user may have signed out while the popup was open.
-    if (state.session?.profile.sub !== current.profile.sub) throw new Error('Signed out.');
-    setState({
-      session: { ...state.session, profile, accessToken: response.access_token, expiresAt: expiryFrom(response) },
-      needsReauth: false,
-    });
-    return response.access_token;
-  } catch (error) {
-    if (state.session) setState({ ...state, needsReauth: true });
-    throw new ReauthRequiredError(error instanceof Error ? `${error.message} Tap Reconnect and try again.` : undefined);
-  }
+/** Flags an expired token so the Reconnect screen shows. Never opens a popup. */
+export function checkSession() {
+  const { session, sessionExpired } = state;
+  if (session && !sessionExpired && !isFresh(session)) setState({ session, sessionExpired: true });
 }
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') checkSession();
+});
 
 /**
- * Returns a usable access token, refreshing an expired one with prompt: ''.
- * Call it first thing in tap handlers so the popup is allowed to open.
+ * Gets a new token for the signed-in account. Call it directly from a tap, once
+ * Google Sign-In has loaded, so that the popup is allowed to open.
  */
-export function ensureToken(): Promise<string> {
-  const { session } = state;
-  if (!session) return Promise.reject(new ReauthRequiredError('You are signed out.'));
-  if (session.accessToken && Date.now() < session.expiresAt - EXPIRY_MARGIN_MS) {
-    return Promise.resolve(session.accessToken);
-  }
-  refreshing ??= refresh(session).finally(() => {
-    refreshing = null;
+export async function reconnect(): Promise<void> {
+  const current = state.session;
+  if (!current) return;
+  const response = await requestGoogleToken({ prompt: '', loginHint: current.profile.email });
+  const profile = await fetchProfile(response.access_token);
+  if (profile.sub !== current.profile.sub) throw new Error(`Please reconnect with ${current.profile.email}.`);
+  // The user may have signed out while the popup was open.
+  if (state.session?.profile.sub !== current.profile.sub) return;
+  setState({
+    session: { ...state.session, profile, accessToken: response.access_token, expiresAt: expiryFrom(response) },
+    sessionExpired: false,
   });
-  return refreshing;
 }
 
-/** For tap handlers that only want to kick off a refresh; errors surface in the banner. */
-export function refreshOnTap() {
-  ensureToken().catch(() => undefined);
+/** The current access token, or a ReauthRequiredError once it has run out. */
+export function ensureToken(): Promise<string> {
+  checkSession();
+  const { session, sessionExpired } = state;
+  if (!session || sessionExpired) return Promise.reject(new ReauthRequiredError());
+  return Promise.resolve(session.accessToken);
 }
 
-export function expireToken() {
-  if (state.session) setState({ ...state, session: { ...state.session, expiresAt: 0 } });
+/** For a 401: Google rejected this token before its time. */
+export function expireToken(token: string) {
+  // A late answer for an old token must not expire its replacement.
+  if (state.session?.accessToken !== token) return;
+  setState({ session: { ...state.session, expiresAt: 0 }, sessionExpired: true });
 }
 
 export function saveSpreadsheetId(sub: string, spreadsheetId: string | undefined) {

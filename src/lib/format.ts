@@ -37,4 +37,8 @@ export function summarizeByPerson(
   }));
 }
 
-export const errorMessage = (error: unknown) => (error instanceof Error ? error.message : 'Something went wrong.');
+/** Empty for an expired session: the Reconnect screen covers that, so no error box is shown. */
+export const errorMessage = (error: unknown) => {
+  if (!(error instanceof Error)) return 'Something went wrong.';
+  return error.name === 'ReauthRequiredError' ? '' : error.message;
+};

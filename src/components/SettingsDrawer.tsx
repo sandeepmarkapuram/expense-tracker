@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { Crown, LoaderCircle, Plus, Trash2, X } from 'lucide-react';
 import { cleanNames, getSettings, loadSettings, saveSettings } from '../google/settings';
-import { refreshOnTap } from '../google/auth';
+import { checkSession, getAuthState, subscribe } from '../google/auth';
 import { errorMessage } from '../lib/format';
 import { PRO_FEATURES } from '../lib/plan';
 import { AI_PROVIDERS, type AiProvider, type Plan } from '../types';
@@ -25,8 +25,12 @@ export default function SettingsDrawer({ onClose, onSaved }: { onClose: () => vo
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
 
+  const { sessionExpired } = useSyncExternalStore(subscribe, getAuthState);
+
   // Edit what is in the sheet now, not a stale local copy.
   useEffect(() => {
+    // A reconnect must not overwrite edits already in progress.
+    if (sessionExpired || draft) return;
     let stale = false;
     setError('');
     loadSettings().then(
@@ -40,7 +44,7 @@ export default function SettingsDrawer({ onClose, onSaved }: { onClose: () => vo
     return () => {
       stale = true;
     };
-  }, [attempt]);
+  }, [attempt, sessionExpired]);
 
   useEffect(() => {
     document.body.style.overflow = 'hidden';
@@ -72,7 +76,7 @@ export default function SettingsDrawer({ onClose, onSaved }: { onClose: () => vo
       const list = renames.map(([a, b]) => `${a} → ${b}`).join(', ');
       if (!window.confirm(`Rename ${list}? Past rows in your monthly tabs are updated too. Trips are not changed.`)) return;
     }
-    refreshOnTap();
+    checkSession();
     setBusy(true);
     setError('');
     try {

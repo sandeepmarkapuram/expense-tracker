@@ -32,7 +32,7 @@ export async function googleFetch<T>(
     throw new Error('Network error. Check your internet connection.');
   }
   if (res.status === 401 && !retried) {
-    expireToken();
+    expireToken(token);
     return googleFetch<T>(url, body, method, true);
   }
   if (!res.ok) {

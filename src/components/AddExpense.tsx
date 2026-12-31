@@ -8,7 +8,7 @@ import {
   type TransactionType,
 } from '../types';
 import { addTransaction, listBankAccounts } from '../google/sheets';
-import { refreshOnTap } from '../google/auth';
+import { checkSession } from '../google/auth';
 import { firstName, useSettings } from '../google/settings';
 import type { ParsedEntry } from '../utils/smartParser';
 import SmartEntry from './SmartEntry';
@@ -158,7 +158,7 @@ export default function AddExpense({ userName, reloadKey, onUpgrade }: Props) {
     const openings = starting.openings();
     if (openings === null) return setError('Check the starting balances: one is not a number.');
 
-    refreshOnTap();
+    checkSession();
     setBusy(true);
     setError('');
     try {
@@ -289,7 +289,7 @@ export default function AddExpense({ userName, reloadKey, onUpgrade }: Props) {
               accounts={accounts}
               loadError={accountsError}
               onRetry={() => {
-                refreshOnTap();
+                checkSession();
                 loadAccounts();
               }}
               value={selectedBank}

@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { ArrowLeft, ArrowRight, Download, Lock, RefreshCw, Share2 } from 'lucide-react';
 import { setTripStatus } from '../google/trips';
-import { refreshOnTap } from '../google/auth';
+import { checkSession } from '../google/auth';
 import { useSettings } from '../google/settings';
 import { errorMessage, formatINR } from '../lib/format';
 import { formatDate } from '../lib/dates';
@@ -75,7 +75,7 @@ export default function TripDetail({ trip, expenses, userName, canReopen, onBack
 
   const toggleStatus = async () => {
     if (!active && !canReopen) return onUpgrade();
-    refreshOnTap();
+    checkSession();
     setBusy(true);
     setNotice('');
     try {
@@ -105,7 +105,7 @@ export default function TripDetail({ trip, expenses, userName, canReopen, onBack
           aria-label="Refresh"
           className="p-2 text-slate-600"
           onClick={() => {
-            refreshOnTap();
+            checkSession();
             onChanged();
           }}
         >

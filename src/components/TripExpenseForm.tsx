@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { LoaderCircle, Plus } from 'lucide-react';
 import { addTripExpense } from '../google/trips';
-import { refreshOnTap } from '../google/auth';
+import { checkSession } from '../google/auth';
 import { firstName } from '../google/settings';
 import { isValidDate, MAX_DATE, MIN_DATE, toISODate } from '../lib/dates';
 import { errorMessage, formatINR } from '../lib/format';
@@ -43,7 +43,7 @@ export default function TripExpenseForm({ trip, userName, onAdded }: Props) {
     const shares =
       splitType === 'Equal' ? equalShares(value, included) : Object.fromEntries(exactShares.filter(([, s]) => s > 0));
 
-    refreshOnTap();
+    checkSession();
     setBusy(true);
     setError('');
     try {
