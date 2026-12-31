@@ -71,3 +71,10 @@ export interface Transaction {
   bankAccount: string;
   spentBy: Spender;
 }
+
+/** A transaction read from the sheet, with where its row is. */
+export interface SheetTransaction extends Transaction {
+  tabName: string;
+  /** 1-based sheet row; rows below move up when one is deleted, so re-fetch after a delete */
+  rowNumber: number;
+}

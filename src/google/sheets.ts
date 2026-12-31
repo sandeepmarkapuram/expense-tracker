@@ -2,6 +2,7 @@ import {
   TRANSACTION_TYPES,
   UNSPECIFIED,
   type BankAccount,
+  type SheetTransaction,
   type Spender,
   type Transaction,
   type TransactionType,
@@ -316,14 +317,15 @@ export function renameSpenders(renames: [from: string, to: string][]): Promise<v
 /** Every row of every monthly tab. */
 async function readTransactions(id: string, tabs: Map<string, number>) {
   const monthTabs = [...tabs.keys()].filter((tab) => parseMonthTab(tab));
-  const transactions: Transaction[] = [];
+  const transactions: SheetTransaction[] = [];
   const names = new Map<string, string>();
   /** Unreadable rows per month tab */
   const skipped = new Map<string, number>();
   if (monthTabs.length === 0) return { transactions, skipped };
 
   (await readRows(id, monthTabs, 'A2:G')).forEach((rows, i) => {
-    for (const row of rows) {
+    // Blank rows are kept in the response, so the position gives the row number.
+    for (const [index, row] of rows.entries()) {
       if (row.every((cell) => String(cell ?? '').trim() === '')) continue;
       const date = parseCellDate(row[0]);
       const amount = parseAmount(row[2]);
@@ -332,6 +334,8 @@ async function readTransactions(id: string, tabs: Map<string, number>) {
         continue;
       }
       transactions.push({
+        tabName: monthTabs[i],
+        rowNumber: index + 2,
         type: parseType(row[TYPE_COLUMN]),
         date,
         amount,
@@ -392,7 +396,7 @@ async function readLedger(id: string) {
     transactions,
     stored,
   };
-  return { ledger, tabs, skipped };
+  return { ledger, transactions, tabs, skipped };
 }
 
 /** Changes existing rows in place and appends missing ones, so nothing else in the tab is touched. */
@@ -504,7 +508,7 @@ export function addTransaction(transaction: Transaction, openings?: Record<strin
 }
 
 export interface HistoryResult {
-  transactions: Transaction[];
+  transactions: SheetTransaction[];
   /** Rows with an unreadable date or amount (usually hand edits). */
   skipped: number;
   balances: AccountSummary[];
@@ -514,7 +518,7 @@ export interface HistoryResult {
 
 export function fetchHistory(range: DateRange): Promise<HistoryResult> {
   return withSpreadsheet(async (id) => {
-    const { ledger, tabs, skipped, syncError } = await syncBalances(id);
+    const { ledger, transactions, tabs, skipped, syncError } = await syncBalances(id);
     // Cosmetic: rows are read by position, so a failure here must not hide History.
     await addMissingHeaders(id, tabs, [...tabs.keys()]).catch(() => {});
     const [first, last] = [range.start.slice(0, 7), range.end.slice(0, 7)];
@@ -524,7 +528,7 @@ export function fetchHistory(range: DateRange): Promise<HistoryResult> {
       if (month >= first && month <= last) unreadable += count;
     }
     return {
-      transactions: ledger.transactions
+      transactions: transactions
         .filter((t) => t.date >= range.start && t.date <= range.end)
         .sort((a, b) => b.date.localeCompare(a.date)),
       skipped: unreadable,
@@ -532,4 +536,56 @@ export function fetchHistory(range: DateRange): Promise<HistoryResult> {
       syncFailed: syncError !== undefined,
     };
   });
+}
+
+// ---- deleting ----
+
+/** Removes the whole row, so no blank gap is left behind. */
+export async function deleteExpenseRow(spreadsheetId: string, tabName: string, rowNumber: number): Promise<void> {
+  // Row 1 holds the headers.
+  if (!Number.isInteger(rowNumber) || rowNumber < 2) throw new Error('That is not a transaction row.');
+  const data = await googleFetch<{
+    sheets?: { properties: { sheetId: number; title: string; gridProperties?: { rowCount?: number } } }[];
+  }>(`${SHEETS}/${spreadsheetId}?fields=sheets.properties(sheetId,title,gridProperties.rowCount)`);
+  const sheet = data.sheets?.find((s) => s.properties.title === tabName)?.properties;
+  if (!sheet) throw new Error(`The "${tabName}" tab is no longer in your sheet.`);
+
+  const { sheetId } = sheet;
+  await batchUpdate(spreadsheetId, [
+    // Sheets refuses to delete the only row below a frozen header.
+    ...((sheet.gridProperties?.rowCount ?? 0) <= 2 ? [{ appendDimension: { sheetId, dimension: 'ROWS', length: 1 } }] : []),
+    { deleteDimension: { range: { sheetId, dimension: 'ROWS', startIndex: rowNumber - 1, endIndex: rowNumber } } },
+  ]);
+}
+
+/** Whether a sheet row still holds the transaction that was shown to the user. */
+function isSameRow(row: unknown[], t: Transaction): boolean {
+  const spender = String(row[6] ?? '').trim() || UNSPECIFIED;
+  return (
+    parseCellDate(row[0]) === t.date &&
+    parseAmount(row[2]) === t.amount &&
+    String(row[1] ?? '') === t.particulars &&
+    String(row[3] ?? '') === t.mode &&
+    String(row[4] ?? '') === t.bankAccount &&
+    parseType(row[TYPE_COLUMN]) === t.type &&
+    spender.toLowerCase() === t.spentBy.toLowerCase()
+  );
+}
+
+/** Deletes a fetched transaction. Balances are brought up to date by the next fetchHistory. */
+export function deleteTransaction(transaction: SheetTransaction): Promise<void> {
+  const { tabName, rowNumber } = transaction;
+  // Queued with the balance syncs, so none of them reads the sheet halfway through.
+  const run = syncQueue.then(() =>
+    withSpreadsheet(async (id) => {
+      // The sheet may have changed since the fetch (hand edit, another device).
+      const [rows] = await readRows(id, [tabName], `A${rowNumber}:G${rowNumber}`);
+      if (!isSameRow(rows[0] ?? [], transaction)) {
+        throw new Error('Your sheet changed since this list was loaded, so nothing was deleted. Please try again.');
+      }
+      await deleteExpenseRow(id, tabName, rowNumber);
+    }),
+  );
+  syncQueue = run.catch(() => {});
+  return run;
 }

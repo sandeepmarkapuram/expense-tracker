@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Download, Eye, LoaderCircle, RefreshCw } from 'lucide-react';
-import { fetchHistory, type HistoryResult } from '../google/sheets';
+import { deleteTransaction, fetchHistory, type HistoryResult } from '../google/sheets';
 import { refreshOnTap } from '../google/auth';
 import { currentMonth, currentWeek, formatDate, isValidDate, MAX_DATE, MIN_DATE } from '../lib/dates';
 import { errorMessage, formatINR, listPeople, summarize, summarizeByPerson } from '../lib/format';
@@ -8,8 +8,9 @@ import { buildReport, reportFileName, type Report } from '../lib/pdf';
 import PdfModal from './PdfModal';
 import AccountBalances from './AccountBalances';
 import PersonSummary from './PersonSummary';
+import SwipeRow from './SwipeRow';
 import { useSettings } from '../google/settings';
-import { TRANSACTION_TYPES, type Spender, type TransactionType } from '../types';
+import { TRANSACTION_TYPES, type SheetTransaction, type Spender, type TransactionType } from '../types';
 
 const FILTERS = [
   { id: 'week', label: 'Weekly' },
@@ -26,7 +27,15 @@ const TYPE_STYLES: Record<TransactionType, { amount: string; badge: string }> = 
   Withdraw: { amount: 'text-amber-700', badge: 'bg-amber-100 text-amber-800' },
 };
 
-export default function History({ userName, reloadKey }: { userName: string; reloadKey: number }) {
+const rowKey = (t: SheetTransaction) => `${t.tabName}:${t.rowNumber}`;
+
+interface Props {
+  userName: string;
+  reloadKey: number;
+  onDeleted: () => void;
+}
+
+export default function History({ userName, reloadKey, onDeleted }: Props) {
   const [filter, setFilter] = useState<Filter>('week');
   const [typeFilter, setTypeFilter] = useState<(typeof TYPE_FILTERS)[number]>('All');
   const [personFilter, setPersonFilter] = useState<Spender | 'All'>('All');
@@ -37,32 +46,80 @@ export default function History({ userName, reloadKey }: { userName: string; rel
   const [preview, setPreview] = useState<{ url: string; fileName: string } | null>(null);
   const [pdfBusy, setPdfBusy] = useState(false);
   const latestRequest = useRef(0);
+  /** The one row that is swiped open or asking for confirmation */
+  const [active, setActive] = useState<{ key: string; mode: 'swiped' | 'confirm' } | null>(null);
+  const [deletingKey, setDeletingKey] = useState('');
+  const [deleteError, setDeleteError] = useState('');
+  const [toast, setToast] = useState('');
   const { members } = useSettings();
 
   const range = filter === 'week' ? currentWeek() : filter === 'month' ? currentMonth() : custom;
   const { start, end } = range;
   const rangeError = !isValidDate(start) || !isValidDate(end) ? 'Pick both dates.' : start > end ? 'The start date is after the end date.' : '';
 
-  const load = useCallback(async () => {
+  /** `quiet` keeps the current list on screen while it is fetched again. */
+  const load = useCallback(async (quiet = false) => {
     const request = ++latestRequest.current;
-    setResult(null);
+    setActive(null);
+    if (!quiet) setResult(null);
     setError('');
-    if (rangeError) return setLoading(false);
-    setLoading(true);
+    if (rangeError) {
+      setLoading(false);
+      return null;
+    }
+    if (!quiet) setLoading(true);
     try {
       const data = await fetchHistory({ start, end });
       // Ignore answers for a filter the user has already left.
       if (request === latestRequest.current) setResult(data);
+      return data;
     } catch (e) {
-      if (request === latestRequest.current) setError(errorMessage(e));
+      if (request === latestRequest.current) {
+        // Row numbers in an old list can no longer be trusted.
+        setResult(null);
+        setError(errorMessage(e));
+      }
+      return null;
     } finally {
       if (request === latestRequest.current) setLoading(false);
     }
   }, [start, end, rangeError]);
 
   useEffect(() => {
+    setDeleteError('');
     load();
   }, [load, reloadKey]);
+
+  // A delete can outlast a filter change, so it refreshes whatever range is showing by then.
+  const latestLoad = useRef(load);
+  latestLoad.current = load;
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = setTimeout(() => setToast(''), 3000);
+    return () => clearTimeout(timer);
+  }, [toast]);
+
+  const remove = async (transaction: SheetTransaction) => {
+    refreshOnTap();
+    setActive(null);
+    setDeleteError('');
+    setToast('');
+    setDeletingKey(rowKey(transaction));
+    let deleted = false;
+    try {
+      await deleteTransaction(transaction);
+      deleted = true;
+    } catch (e) {
+      setDeleteError(errorMessage(e));
+    }
+    // Also after a failure: the request may have reached Google, or the sheet changed.
+    const data = await latestLoad.current(true);
+    setDeletingKey('');
+    if (!deleted) return;
+    setToast(data && !data.syncFailed ? 'Transaction deleted & balance updated' : 'Transaction deleted');
+    onDeleted();
+  };
 
   const closePreview = useCallback(() => setPreview(null), []);
   useEffect(() => {
@@ -219,11 +276,11 @@ export default function History({ userName, reloadKey }: { userName: string; rel
         </button>
       </div>
 
-      {(rangeError || error) && (
-        <p role="alert" className="rounded-xl bg-red-50 p-3 text-sm text-red-800">
-          {rangeError || error}
+      {[rangeError || error, deleteError].filter(Boolean).map((message) => (
+        <p key={message} role="alert" className="rounded-xl bg-red-50 p-3 text-sm text-red-800">
+          {message}
         </p>
-      )}
+      ))}
       {!!result?.skipped && (
         <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">
           {result.skipped} row(s) in your sheet have an unreadable date or amount and are not counted.
@@ -237,24 +294,47 @@ export default function History({ userName, reloadKey }: { userName: string; rel
           {personFilter !== 'All' && ` by ${personFilter}`} in this period.</p>
       ) : (
         <ul className="space-y-2">
-          {transactions.map((e, i) => (
-            <li key={i} className="flex justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3">
-              <div className="min-w-0">
-                <p className="font-medium break-words">{e.particulars}</p>
-                <p className="text-xs text-slate-500">
-                  <span className={`mr-1.5 rounded-full px-2 py-0.5 font-semibold ${TYPE_STYLES[e.type].badge}`}>
-                    {e.type}
-                  </span>
-                  <span className="mr-1.5 rounded-full border border-slate-200 px-2 py-0.5 text-slate-600">
-                    {e.spentBy}
-                  </span>
-                  {[formatDate(e.date), e.mode, e.bankAccount].filter(Boolean).join(' · ')}
-                </p>
-              </div>
-              <p className={`shrink-0 font-semibold ${TYPE_STYLES[e.type].amount}`}>{formatINR(e.amount)}</p>
-            </li>
-          ))}
+          {transactions.map((e) => {
+            const key = rowKey(e);
+            return (
+              <SwipeRow
+                key={key}
+                label={`${e.particulars}, ${formatINR(e.amount)}`}
+                open={active?.key === key && active.mode === 'swiped'}
+                confirming={active?.key === key && active.mode === 'confirm'}
+                deleting={deletingKey === key}
+                disabled={!!deletingKey}
+                onOpen={() => setActive({ key, mode: 'swiped' })}
+                onClose={() => setActive(null)}
+                onAskDelete={() => setActive({ key, mode: 'confirm' })}
+                onDelete={() => remove(e)}
+              >
+                <div className="min-w-0 flex-1">
+                  <p className="font-medium break-words">{e.particulars}</p>
+                  <p className="text-xs text-slate-500">
+                    <span className={`mr-1.5 rounded-full px-2 py-0.5 font-semibold ${TYPE_STYLES[e.type].badge}`}>
+                      {e.type}
+                    </span>
+                    <span className="mr-1.5 rounded-full border border-slate-200 px-2 py-0.5 text-slate-600">
+                      {e.spentBy}
+                    </span>
+                    {[formatDate(e.date), e.mode, e.bankAccount].filter(Boolean).join(' · ')}
+                  </p>
+                </div>
+                <p className={`shrink-0 font-semibold ${TYPE_STYLES[e.type].amount}`}>{formatINR(e.amount)}</p>
+              </SwipeRow>
+            );
+          })}
         </ul>
+      )}
+
+      {toast && (
+        <p
+          role="status"
+          className="fixed inset-x-4 bottom-[calc(5rem+env(safe-area-inset-bottom))] z-20 mx-auto max-w-sm rounded-xl bg-slate-900 px-4 py-3 text-center text-sm font-semibold text-white shadow-lg"
+        >
+          {toast}
+        </p>
       )}
 
       {preview && <PdfModal url={preview.url} fileName={preview.fileName} onClose={closePreview} />}
