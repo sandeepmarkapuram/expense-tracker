@@ -7,7 +7,15 @@ import {
   type Transaction,
   type TransactionType,
 } from '../types';
-import { monthTabName, parseCellDate, parseMonthTab, toSerial, type DateRange } from '../lib/dates';
+import {
+  monthTabName,
+  parseCellDate,
+  parseCellTime,
+  parseMonthTab,
+  toSerial,
+  toTimeString,
+  type DateRange,
+} from '../lib/dates';
 import {
   CASH,
   computeBalances,
@@ -30,8 +38,9 @@ const BANK_HEADERS = ['Bank Name', 'Last 4 Digits', 'Display Label', 'Opening Ba
 const BALANCE_TAB = 'Monthly Balances';
 const BALANCE_TAB_ID = 2;
 const BALANCE_HEADERS = ['Month', 'Account', 'Opening Balance', 'Closing Balance'];
-const MONTH_HEADERS = ['Date', 'Particulars', 'Amount', 'Mode', 'Bank Account', 'Type', 'Spent By'];
+const MONTH_HEADERS = ['Date', 'Particulars', 'Amount', 'Mode', 'Bank Account', 'Type', 'Spent By', 'Time'];
 const TYPE_COLUMN = MONTH_HEADERS.indexOf('Type');
+const TIME_COLUMN = MONTH_HEADERS.indexOf('Time');
 
 // ---- cell helpers: typed values, so user text is never parsed as a formula ----
 
@@ -323,7 +332,7 @@ async function readTransactions(id: string, tabs: Map<string, number>) {
   const skipped = new Map<string, number>();
   if (monthTabs.length === 0) return { transactions, skipped };
 
-  (await readRows(id, monthTabs, 'A2:G')).forEach((rows, i) => {
+  (await readRows(id, monthTabs, 'A2:H')).forEach((rows, i) => {
     // Blank rows are kept in the response, so the position gives the row number.
     for (const [index, row] of rows.entries()) {
       if (row.every((cell) => String(cell ?? '').trim() === '')) continue;
@@ -343,19 +352,20 @@ async function readTransactions(id: string, tabs: Map<string, number>) {
         mode: String(row[3] ?? ''),
         bankAccount: String(row[4] ?? ''),
         spentBy: parseSpender(row[6], names),
+        time: parseCellTime(row[TIME_COLUMN]),
       });
     }
   });
   return { transactions, skipped };
 }
 
-/** Tabs made by earlier versions lack the Type (F1) and/or Spent By (G1) headers. */
+/** Tabs made by earlier versions lack the Type (F1), Spent By (G1) and/or Time (H1) headers. */
 async function addMissingHeaders(id: string, tabs: Map<string, number>, names: string[]) {
   const monthTabs = names.filter((tab) => tabs.has(tab) && parseMonthTab(tab));
   if (monthTabs.length === 0) return;
-  const headerRows = await readRows(id, monthTabs, 'A1:G1');
+  const headerRows = await readRows(id, monthTabs, 'A1:H1');
   const requests = monthTabs.flatMap((tab, i) =>
-    ['Type', 'Spent By'].flatMap((title) => {
+    ['Type', 'Spent By', 'Time'].flatMap((title) => {
       const column = MONTH_HEADERS.indexOf(title);
       if (String(headerRows[i][0]?.[column] ?? '').trim()) return [];
       return [writeHeaders(tabs.get(tab)!, column, [title])];
@@ -471,6 +481,7 @@ async function appendToMonth(id: string, transaction: Transaction, alsoRequests:
     text(transaction.bankAccount),
     text(transaction.type),
     text(transaction.spentBy),
+    text(transaction.time ?? ''),
   ];
 
   const write = async () => {
@@ -498,13 +509,15 @@ async function appendToMonth(id: string, transaction: Transaction, alsoRequests:
 
 /** `openings` is given for the first entry of a month and is saved before the transaction. */
 export function addTransaction(transaction: Transaction, openings?: Record<string, number>): Promise<void> {
+  // Taken now, before the requests below add their delay.
+  const time = toTimeString(new Date());
   return withSpreadsheet(async (id) => {
     if (openings) {
       const { syncError } = await syncBalances(id, { month: transaction.date.slice(0, 7), openings });
       if (syncError) throw syncError;
     }
 
-    await appendToMonth(id, transaction);
+    await appendToMonth(id, { ...transaction, time });
 
     // The entry is saved. Reporting a failure now would invite a duplicate;
     // the next refresh of History syncs the balances.
@@ -533,9 +546,7 @@ export function fetchHistory(range: DateRange): Promise<HistoryResult> {
       if (month >= first && month <= last) unreadable += count;
     }
     return {
-      transactions: transactions
-        .filter((t) => t.date >= range.start && t.date <= range.end)
-        .sort((a, b) => b.date.localeCompare(a.date)),
+      transactions: transactions.filter((t) => t.date >= range.start && t.date <= range.end),
       skipped: unreadable,
       balances: summarizeAccounts(ledger, range),
       syncFailed: syncError !== undefined,
@@ -570,7 +581,10 @@ export async function deleteExpenseRow(spreadsheetId: string, tabName: string, r
 /** A leading apostrophe keeps USER_ENTERED from reading text as a formula, number or date. */
 const literal = (value: string) => (value === '' ? '' : `'${value}`);
 
-/** Rewrites a row in place, or moves it when the new date belongs to another month. */
+/**
+ * Rewrites a row in place, or moves it when the new date belongs to another month.
+ * The recorded time is kept; a row without one gets the current time.
+ */
 export async function updateExpenseRow(
   spreadsheetId: string,
   originalTabName: string,
@@ -578,12 +592,20 @@ export async function updateExpenseRow(
   updated: Transaction,
 ): Promise<void> {
   const expense = { ...updated, spentBy: updated.spentBy === UNSPECIFIED ? '' : updated.spentBy };
+  const [cells] = await readRows(spreadsheetId, [originalTabName], `H${rowNumber}`);
+  const recorded = cells[0]?.[0];
+  const hasTime = String(recorded ?? '').trim() !== '';
+  // Anything typed there by hand that is not a time is carried over as it is.
+  const time = hasTime ? parseCellTime(recorded) || String(recorded) : toTimeString(new Date());
+
   if (parseMonthTab(originalTabName) !== expense.date.slice(0, 7)) {
     // One request for the append and the delete: never a duplicate or a lost row.
-    await appendToMonth(spreadsheetId, expense, await deleteRowRequests(spreadsheetId, originalTabName, rowNumber));
+    await appendToMonth(spreadsheetId, { ...expense, time }, await deleteRowRequests(spreadsheetId, originalTabName, rowNumber));
     return;
   }
-  const range = encodeURIComponent(a1(originalTabName, `A${rowNumber}:G${rowNumber}`));
+  if (!hasTime) await addMissingHeaders(spreadsheetId, await listTabs(spreadsheetId), [originalTabName]);
+  // An existing time cell is left out of the range, so it is not touched at all.
+  const range = encodeURIComponent(a1(originalTabName, `A${rowNumber}:${hasTime ? 'G' : 'H'}${rowNumber}`));
   const row = [
     expense.date,
     literal(expense.particulars),
@@ -592,6 +614,7 @@ export async function updateExpenseRow(
     literal(expense.bankAccount),
     literal(expense.type),
     literal(expense.spentBy),
+    ...(hasTime ? [] : [literal(time)]),
   ];
   await googleFetch(`${SHEETS}/${spreadsheetId}/values/${range}?valueInputOption=USER_ENTERED`, { values: [row] }, 'PUT');
 }
@@ -606,7 +629,8 @@ function isSameRow(row: unknown[], t: Transaction): boolean {
     String(row[3] ?? '') === t.mode &&
     String(row[4] ?? '') === t.bankAccount &&
     parseType(row[TYPE_COLUMN]) === t.type &&
-    spender.toLowerCase() === t.spentBy.toLowerCase()
+    spender.toLowerCase() === t.spentBy.toLowerCase() &&
+    parseCellTime(row[TIME_COLUMN]) === t.time
   );
 }
 
@@ -619,7 +643,7 @@ function changeRow(original: SheetTransaction, change: (id: string) => Promise<v
   const run = syncQueue.then(() =>
     withSpreadsheet(async (id) => {
       // The sheet may have changed since the fetch (hand edit, another device).
-      const [rows] = await readRows(id, [tabName], `A${rowNumber}:G${rowNumber}`);
+      const [rows] = await readRows(id, [tabName], `A${rowNumber}:H${rowNumber}`);
       if (!isSameRow(rows[0] ?? [], original)) {
         throw new Error('Your sheet changed since this list was loaded, so nothing was changed. Close any open form and try again.');
       }

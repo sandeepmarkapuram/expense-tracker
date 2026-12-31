@@ -70,6 +70,30 @@ export function formatDate(iso: string): string {
   return `${pad(d)} ${MONTHS[m - 1]} ${y}`;
 }
 
+/** Local wall-clock time, 24-hour HH:mm:ss */
+export function toTimeString(date: Date): string {
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+/** "14:39:05" -> "02:39:05 PM" */
+export function formatTime(time: string): string {
+  const [h, m, s] = time.split(':').map(Number);
+  return `${pad(h % 12 || 12)}:${pad(m)}:${pad(s)} ${h < 12 ? 'AM' : 'PM'}`;
+}
+
+/** Reads a time cell as HH:mm:ss, including ones typed by hand; "" when there is none. */
+export function parseCellTime(value: unknown): string {
+  // Sheets stores a time as the fraction of a day.
+  if (typeof value === 'number') {
+    const seconds = Math.round((value - Math.floor(value)) * 86_400) % 86_400;
+    return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60].map(pad).join(':');
+  }
+  const match = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(String(value ?? '').trim());
+  if (!match) return '';
+  const [h, m, s] = [Number(match[1]), Number(match[2]), Number(match[3] ?? 0)];
+  return h < 24 && m < 60 && s < 60 ? [h, m, s].map(pad).join(':') : '';
+}
+
 // Google Sheets stores dates as days since 1899-12-30.
 const SHEETS_EPOCH = Date.UTC(1899, 11, 30);
 const DAY_MS = 86_400_000;

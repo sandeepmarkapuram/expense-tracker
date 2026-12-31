@@ -2,9 +2,10 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Download, Eye, LoaderCircle, RefreshCw } from 'lucide-react';
 import { deleteTransaction, fetchHistory, updateTransaction, type HistoryResult } from '../google/sheets';
 import { refreshOnTap } from '../google/auth';
-import { currentMonth, currentWeek, formatDate, isValidDate, MAX_DATE, MIN_DATE } from '../lib/dates';
+import { currentMonth, currentWeek, formatDate, formatTime, isValidDate, MAX_DATE, MIN_DATE } from '../lib/dates';
 import { errorMessage, formatINR, listPeople, summarize, summarizeByPerson } from '../lib/format';
 import { buildReport, reportFileName, type Report } from '../lib/pdf';
+import { SORT_OPTIONS, sortTransactions, type SortOrder } from '../lib/sort';
 import PdfModal from './PdfModal';
 import AccountBalances from './AccountBalances';
 import PersonSummary from './PersonSummary';
@@ -40,6 +41,7 @@ export default function History({ userName, reloadKey, onChanged }: Props) {
   const [filter, setFilter] = useState<Filter>('week');
   const [typeFilter, setTypeFilter] = useState<(typeof TYPE_FILTERS)[number]>('All');
   const [personFilter, setPersonFilter] = useState<Spender | 'All'>('All');
+  const [sortOrder, setSortOrder] = useState<SortOrder>('date-desc');
   const [custom, setCustom] = useState(currentMonth);
   const [result, setResult] = useState<HistoryResult | null>(null);
   const [loading, setLoading] = useState(true);
@@ -148,10 +150,14 @@ export default function History({ userName, reloadKey, onChanged }: Props) {
   }, [preview]);
 
   const all = result?.transactions ?? [];
-  // The list, totals and PDF table follow the type and person filters.
+  // The list, totals and PDF table follow the type and person filters; the list
+  // and PDF table also follow the sort order.
   // The account and person breakdowns cover the whole period.
-  const transactions = all.filter(
-    (t) => (typeFilter === 'All' || t.type === typeFilter) && (personFilter === 'All' || t.spentBy === personFilter),
+  const transactions = sortTransactions(
+    all.filter(
+      (t) => (typeFilter === 'All' || t.type === typeFilter) && (personFilter === 'All' || t.spentBy === personFilter),
+    ),
+    sortOrder,
   );
   const people = summarizeByPerson(members, all);
   const personFilters = ['All', ...listPeople(members, all)];
@@ -238,18 +244,32 @@ export default function History({ userName, reloadKey, onChanged }: Props) {
         ))}
       </div>
 
-      <div role="group" aria-label="Spent By" className="flex flex-wrap gap-1">
-        {personFilters.map((p) => (
-          <button
-            key={p}
-            type="button"
-            aria-pressed={personFilter === p}
-            className={`h-9 min-w-20 flex-1 rounded-full border px-3 text-sm font-semibold ${personFilter === p ? 'border-slate-800 bg-slate-800 text-white' : 'border-slate-300 bg-white text-slate-600'}`}
-            onClick={() => setPersonFilter(p)}
-          >
-            {p}
-          </button>
-        ))}
+      <div className="flex items-start gap-2">
+        <div role="group" aria-label="Spent By" className="flex min-w-0 flex-1 flex-wrap gap-1">
+          {personFilters.map((p) => (
+            <button
+              key={p}
+              type="button"
+              aria-pressed={personFilter === p}
+              className={`h-9 min-w-20 flex-1 rounded-full border px-3 text-sm font-semibold ${personFilter === p ? 'border-slate-800 bg-slate-800 text-white' : 'border-slate-300 bg-white text-slate-600'}`}
+              onClick={() => setPersonFilter(p)}
+            >
+              {p}
+            </button>
+          ))}
+        </div>
+        <select
+          aria-label="Sort"
+          className="h-9 shrink-0 rounded-full border border-slate-300 bg-white px-2 text-sm font-semibold text-slate-600"
+          value={sortOrder}
+          onChange={(e) => setSortOrder(e.target.value as SortOrder)}
+        >
+          {SORT_OPTIONS.map((o) => (
+            <option key={o.id} value={o.id}>
+              {o.label}
+            </option>
+          ))}
+        </select>
       </div>
 
       <section className="rounded-2xl border border-slate-200 bg-white p-4">
@@ -341,7 +361,9 @@ export default function History({ userName, reloadKey, onChanged }: Props) {
                     <span className="mr-1.5 rounded-full border border-slate-200 px-2 py-0.5 text-slate-600">
                       {e.spentBy}
                     </span>
-                    {[formatDate(e.date), e.mode, e.bankAccount].filter(Boolean).join(' · ')}
+                    {[e.time ? `${formatDate(e.date)} • ${formatTime(e.time)}` : formatDate(e.date), e.mode, e.bankAccount]
+                      .filter(Boolean)
+                      .join(' · ')}
                   </p>
                 </div>
                 <p className={`shrink-0 font-semibold ${TYPE_STYLES[e.type].amount}`}>{formatINR(e.amount)}</p>

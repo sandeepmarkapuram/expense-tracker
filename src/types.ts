@@ -77,6 +77,8 @@ export interface Transaction {
   mode: string;
   bankAccount: string;
   spentBy: Spender;
+  /** Local time of saving, HH:mm:ss; set when the row is first written */
+  time?: string;
 }
 
 /** A transaction read from the sheet, with where its row is. */
@@ -84,4 +86,6 @@ export interface SheetTransaction extends Transaction {
   tabName: string;
   /** 1-based sheet row; rows below move up when one is deleted, so re-fetch after a delete */
   rowNumber: number;
+  /** Empty for rows saved before times were recorded */
+  time: string;
 }

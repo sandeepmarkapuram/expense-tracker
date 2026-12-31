@@ -11,7 +11,7 @@ export interface Report {
   personFilter: Spender | 'All';
   /** Per person, for the whole period */
   people: ReturnType<typeof summarizeByPerson>;
-  /** Rows for the table, already narrowed by typeFilter and personFilter. */
+  /** Rows for the table, already narrowed by typeFilter and personFilter, in the order to print. */
   transactions: Transaction[];
   /** Totals of `transactions`. */
   summary: ReturnType<typeof summarize>;
@@ -94,17 +94,15 @@ export async function buildReport(report: Report) {
   autoTable(doc, {
     startY: summaryBottom + 12,
     head: [['Date', 'Particulars', 'Type', 'Spent By', 'Mode', 'Bank Account', 'Amount (Rs.)']],
-    body: [...transactions]
-      .reverse()
-      .map((t) => [
-        formatDate(t.date),
-        t.particulars,
-        t.type,
-        t.spentBy,
-        t.mode,
-        t.bankAccount.replaceAll('•', '*'),
-        formatNumber(t.amount),
-      ]),
+    body: transactions.map((t) => [
+      formatDate(t.date),
+      t.particulars,
+      t.type,
+      t.spentBy,
+      t.mode,
+      t.bankAccount.replaceAll('•', '*'),
+      formatNumber(t.amount),
+    ]),
     foot: typeFilter === 'All' ? undefined : [['', 'Total', '', '', '', '', total]],
     showFoot: 'lastPage',
     styles: { fontSize: 9, overflow: 'linebreak' },
@@ -114,7 +112,7 @@ export async function buildReport(report: Report) {
     didParseCell: (data) => {
       if (data.column.index === 6) data.cell.styles.halign = 'right';
       if (data.section === 'body' && (data.column.index === 2 || data.column.index === 6)) {
-        data.cell.styles.textColor = TYPE_COLORS[transactions[transactions.length - 1 - data.row.index].type];
+        data.cell.styles.textColor = TYPE_COLORS[transactions[data.row.index].type];
       }
     },
   });
