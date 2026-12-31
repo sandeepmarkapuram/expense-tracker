@@ -1,0 +1,208 @@
+import { useEffect, useState } from 'react';
+import { Crown, LoaderCircle, Plus, Trash2, X } from 'lucide-react';
+import { cleanNames, getSettings, loadSettings, saveSettings } from '../google/settings';
+import { refreshOnTap } from '../google/auth';
+import { errorMessage } from '../lib/format';
+import { PRO_FEATURES } from '../lib/plan';
+import type { Plan } from '../types';
+
+interface Draft {
+  /** `original` is empty for newly added people */
+  members: { original: string; name: string }[];
+  plan: Plan;
+  geminiApiKey: string;
+  syncKey: boolean;
+}
+
+export default function SettingsDrawer({ onClose, onSaved }: { onClose: () => void; onSaved: () => void }) {
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [newName, setNewName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [attempt, setAttempt] = useState(0);
+
+  // Edit what is in the sheet now, not a stale local copy.
+  useEffect(() => {
+    let stale = false;
+    setError('');
+    loadSettings().then(
+      () => {
+        if (stale) return;
+        const { members, ...rest } = getSettings();
+        setDraft({ ...rest, members: members.map((name) => ({ original: name, name })) });
+      },
+      (e) => !stale && setError(errorMessage(e)),
+    );
+    return () => {
+      stale = true;
+    };
+  }, [attempt]);
+
+  useEffect(() => {
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = '';
+    };
+  }, []);
+
+  const update = (changes: Partial<Draft>) => setDraft((d) => d && { ...d, ...changes });
+
+  const addMember = () => {
+    const [name] = cleanNames([newName]);
+    if (!draft || !name) return;
+    update({ members: [...draft.members, { original: '', name }] });
+    setNewName('');
+  };
+
+  const save = async () => {
+    if (!draft) return;
+    const rows = [...draft.members, ...(newName.trim() ? [{ original: '', name: newName }] : [])];
+    const names = cleanNames(rows.map((m) => m.name));
+    if (rows.length === 0 || names.length !== rows.length) {
+      return setError('Each person needs a different name.');
+    }
+    const renames = rows.flatMap((m, i): [string, string][] =>
+      m.original && m.original !== names[i] ? [[m.original, names[i]]] : [],
+    );
+    if (renames.length > 0) {
+      const list = renames.map(([a, b]) => `${a} → ${b}`).join(', ');
+      if (!window.confirm(`Rename ${list}? Past rows in your monthly tabs are updated too. Trips are not changed.`)) return;
+    }
+    refreshOnTap();
+    setBusy(true);
+    setError('');
+    try {
+      const geminiApiKey = draft.geminiApiKey.trim();
+      await saveSettings({ members: names, plan: draft.plan, geminiApiKey, syncKey: draft.syncKey && geminiApiKey !== '' }, renames);
+      onSaved();
+      onClose();
+    } catch (e) {
+      setError(errorMessage(e));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div role="dialog" aria-modal="true" aria-label="Settings" className="fixed inset-0 z-40 flex justify-center bg-slate-900/40">
+      <div className="flex h-full w-full max-w-md flex-col bg-slate-50">
+        <div className="flex items-center justify-between border-b border-slate-200 bg-white px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3">
+          <h2 className="font-semibold">Settings</h2>
+          <button type="button" aria-label="Close" className="p-2" onClick={onClose} disabled={busy}>
+            <X size={22} />
+          </button>
+        </div>
+
+        <div className="flex-1 space-y-5 overflow-y-auto p-4">
+          {!draft && !error && <LoaderCircle className="mx-auto animate-spin text-emerald-700" aria-label="Loading" />}
+          {draft && (
+            <>
+              <section className="space-y-2">
+                <h3 className="text-sm font-semibold">Members</h3>
+                {draft.members.map((member, i) => (
+                  <div key={i} className="flex gap-2">
+                    <input
+                      className="field"
+                      aria-label={`Member ${i + 1}`}
+                      maxLength={30}
+                      value={member.name}
+                      onChange={(e) =>
+                        update({ members: draft.members.map((m, j) => (j === i ? { ...m, name: e.target.value } : m)) })
+                      }
+                    />
+                    <button
+                      type="button"
+                      className="btn-secondary h-12 shrink-0"
+                      aria-label={`Remove ${member.name}`}
+                      disabled={draft.members.length === 1}
+                      onClick={() => update({ members: draft.members.filter((_, j) => j !== i) })}
+                    >
+                      <Trash2 size={16} />
+                    </button>
+                  </div>
+                ))}
+                <div className="flex gap-2">
+                  <input
+                    className="field"
+                    placeholder="Add a person"
+                    aria-label="Add a person"
+                    maxLength={30}
+                    value={newName}
+                    onChange={(e) => setNewName(e.target.value)}
+                    onKeyDown={(e) => e.key === 'Enter' && addMember()}
+                  />
+                  <button type="button" className="btn-secondary h-12 shrink-0" onClick={addMember}>
+                    <Plus size={16} /> Add
+                  </button>
+                </div>
+                <p className="text-xs text-slate-500">Removing someone keeps their past entries.</p>
+              </section>
+
+              <section className="space-y-2">
+                <h3 className="text-sm font-semibold">Smart AI Boost (Gemini API Key)</h3>
+                <input
+                  className="field"
+                  type="password"
+                  autoComplete="off"
+                  placeholder="Optional"
+                  aria-label="Gemini API key"
+                  value={draft.geminiApiKey}
+                  onChange={(e) => update({ geminiApiKey: e.target.value })}
+                />
+                <label className="flex items-start gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    className="mt-1"
+                    checked={draft.syncKey}
+                    onChange={(e) => update({ syncKey: e.target.checked })}
+                  />
+                  <span>Also save the key in my sheet, for my other devices. Anyone you share the sheet with can read it.</span>
+                </label>
+                <p className="text-xs text-slate-500">
+                  With a key (Pro), your typed or spoken text and receipt photos are sent to Google Gemini. Without one,
+                  text and receipts are processed on this device. Voice-to-text is done by your browser, which may use its
+                  maker's servers. Get a key at aistudio.google.com.
+                </p>
+              </section>
+
+              <section className="space-y-2 rounded-2xl border border-amber-200 bg-amber-50 p-4">
+                <label className="flex items-center justify-between gap-3 font-semibold">
+                  <span className="flex items-center gap-2">
+                    <Crown size={18} className="text-amber-600" /> Pro Features Preview
+                  </span>
+                  <input
+                    type="checkbox"
+                    className="size-5"
+                    checked={draft.plan === 'pro'}
+                    onChange={(e) => update({ plan: e.target.checked ? 'pro' : 'free' })}
+                  />
+                </label>
+                <ul className="list-disc pl-5 text-sm text-amber-900">
+                  {Object.values(PRO_FEATURES).map((feature) => (
+                    <li key={feature}>{feature}</li>
+                  ))}
+                </ul>
+                <p className="text-xs text-amber-900">Free for now. Payments are not connected yet.</p>
+              </section>
+            </>
+          )}
+          {error && (
+            <p role="alert" className="rounded-xl bg-red-50 p-3 text-sm text-red-800">
+              {error}{' '}
+              {!draft && (
+                <button type="button" className="font-semibold underline" onClick={() => setAttempt((n) => n + 1)}>
+                  Retry
+                </button>
+              )}
+            </p>
+          )}
+        </div>
+
+        <div className="border-t border-slate-200 bg-white p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+          <button type="button" className="btn-primary" onClick={save} disabled={!draft || busy}>
+            {busy && <LoaderCircle className="animate-spin" size={18} />} Save Settings
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

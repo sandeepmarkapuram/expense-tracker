@@ -3,12 +3,13 @@ import { Download, Eye, LoaderCircle, RefreshCw } from 'lucide-react';
 import { fetchHistory, type HistoryResult } from '../google/sheets';
 import { refreshOnTap } from '../google/auth';
 import { currentMonth, currentWeek, formatDate, isValidDate, MAX_DATE, MIN_DATE } from '../lib/dates';
-import { errorMessage, formatINR, summarize, summarizeByPerson } from '../lib/format';
+import { errorMessage, formatINR, listPeople, summarize, summarizeByPerson } from '../lib/format';
 import { buildReport, reportFileName, type Report } from '../lib/pdf';
 import PdfModal from './PdfModal';
 import AccountBalances from './AccountBalances';
 import PersonSummary from './PersonSummary';
-import { PEOPLE, TRANSACTION_TYPES, type Person, type TransactionType } from '../types';
+import { useSettings } from '../google/settings';
+import { TRANSACTION_TYPES, type Spender, type TransactionType } from '../types';
 
 const FILTERS = [
   { id: 'week', label: 'Weekly' },
@@ -19,8 +20,6 @@ type Filter = (typeof FILTERS)[number]['id'];
 
 const TYPE_FILTERS = ['All', ...TRANSACTION_TYPES] as const;
 
-const PERSON_FILTERS = ['All', ...PEOPLE] as const;
-
 const TYPE_STYLES: Record<TransactionType, { amount: string; badge: string }> = {
   Expense: { amount: 'text-rose-700', badge: 'bg-rose-100 text-rose-800' },
   Deposit: { amount: 'text-emerald-700', badge: 'bg-emerald-100 text-emerald-800' },
@@ -30,7 +29,7 @@ const TYPE_STYLES: Record<TransactionType, { amount: string; badge: string }> = 
 export default function History({ userName, reloadKey }: { userName: string; reloadKey: number }) {
   const [filter, setFilter] = useState<Filter>('week');
   const [typeFilter, setTypeFilter] = useState<(typeof TYPE_FILTERS)[number]>('All');
-  const [personFilter, setPersonFilter] = useState<Person | 'All'>('All');
+  const [personFilter, setPersonFilter] = useState<Spender | 'All'>('All');
   const [custom, setCustom] = useState(currentMonth);
   const [result, setResult] = useState<HistoryResult | null>(null);
   const [loading, setLoading] = useState(true);
@@ -38,6 +37,7 @@ export default function History({ userName, reloadKey }: { userName: string; rel
   const [preview, setPreview] = useState<{ url: string; fileName: string } | null>(null);
   const [pdfBusy, setPdfBusy] = useState(false);
   const latestRequest = useRef(0);
+  const { members } = useSettings();
 
   const range = filter === 'week' ? currentWeek() : filter === 'month' ? currentMonth() : custom;
   const { start, end } = range;
@@ -78,7 +78,8 @@ export default function History({ userName, reloadKey }: { userName: string; rel
   const transactions = all.filter(
     (t) => (typeFilter === 'All' || t.type === typeFilter) && (personFilter === 'All' || t.spentBy === personFilter),
   );
-  const people = summarizeByPerson(all);
+  const people = summarizeByPerson(members, all);
+  const personFilters = ['All', ...listPeople(members, all)];
   const summary = summarize(transactions);
   const stats = [
     { label: 'Total Expenses', value: summary.expenses, color: TYPE_STYLES.Expense.amount },
@@ -162,13 +163,13 @@ export default function History({ userName, reloadKey }: { userName: string; rel
         ))}
       </div>
 
-      <div role="group" aria-label="Spent By" className="grid grid-cols-3 gap-1">
-        {PERSON_FILTERS.map((p) => (
+      <div role="group" aria-label="Spent By" className="flex flex-wrap gap-1">
+        {personFilters.map((p) => (
           <button
             key={p}
             type="button"
             aria-pressed={personFilter === p}
-            className={`h-9 rounded-full border text-sm font-semibold ${personFilter === p ? 'border-slate-800 bg-slate-800 text-white' : 'border-slate-300 bg-white text-slate-600'}`}
+            className={`h-9 min-w-20 flex-1 rounded-full border px-3 text-sm font-semibold ${personFilter === p ? 'border-slate-800 bg-slate-800 text-white' : 'border-slate-300 bg-white text-slate-600'}`}
             onClick={() => setPersonFilter(p)}
           >
             {p}

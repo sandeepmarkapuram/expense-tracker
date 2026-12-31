@@ -1,4 +1,4 @@
-import type { Person, Transaction, TransactionType } from '../types';
+import type { Spender, Transaction, TransactionType } from '../types';
 import type { AccountSummary } from './balances';
 import { formatDate, type DateRange } from './dates';
 import { formatNumber, sumAmounts, type summarize, type summarizeByPerson } from './format';
@@ -8,7 +8,7 @@ export interface Report {
   range: DateRange;
   userName: string;
   typeFilter: TransactionType | 'All';
-  personFilter: Person | 'All';
+  personFilter: Spender | 'All';
   /** Per person, for the whole period */
   people: ReturnType<typeof summarizeByPerson>;
   /** Rows for the table, already narrowed by typeFilter and personFilter. */

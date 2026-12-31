@@ -24,11 +24,24 @@ Import the repository, add the `VITE_GOOGLE_CLIENT_ID` environment variable, and
 ## How data is stored
 
 - Spreadsheet: `Expense Tracker - <Your Name>`
+- `Settings` tab: Key, Value. `Members` (JSON or comma-separated), `Plan` (`free` or `pro`), `GeminiApiKey` (only if you choose to sync it). On first load, members are your first name plus any names already in `Spent By`.
+- `Trips` tab: Trip ID, Trip Name, Members, Status (`Active` or `Settled`), Created Date
+- `Trip Expenses` tab: Trip ID, Date, Description, Amount, Paid By, Split Type (`Equal` or `Exact`), Split Details (JSON of name to share; for `Equal` only the names matter)
 - `Bank Accounts` tab: Bank Name, Last 4 Digits, Display Label, Opening Balance (starting balance before the first tracked month; empty means 0)
 - `Monthly Balances` tab: Month, Account, Opening Balance, Closing Balance. Closing = Opening + Deposits - Expenses - Withdrawals, and withdrawals are added to `Cash`. It is updated after each entry and whenever History loads. An opening that matches the previous month's closing follows later changes; one you changed stays as it is. To correct a month that has already started, edit its Opening Balance here.
-- One tab per month (`Dec'26`, `Jan'27`, …): Date, Particulars, Amount, Mode, Bank Account, Type (`Expense`, `Deposit` or `Withdraw`), Spent By (`Sandeep` or `Soujanya`). Older tabs get the Type and Spent By headers on their next save; rows with an empty Type count as expenses, and rows with an empty Spent By show as `Unspecified`.
+- One tab per month (`Dec'26`, `Jan'27`, …): Date, Particulars, Amount, Mode, Bank Account, Type (`Expense`, `Deposit` or `Withdraw`), Spent By (a member's name). Older tabs get the Type and Spent By headers on their next save; rows with an empty Type count as expenses, and rows with an empty Spent By show as `Unspecified`.
 
 The app asks for the `drive.file` scope, so it can only see files it created itself.
+
+## Smart entry, receipts and privacy
+
+- Without a Gemini key, text is parsed and receipts are read (Tesseract, English) on the device. The OCR files are served by the app and cached after the first scan, so scanning then works offline.
+- With a key (Pro), the text or photo is sent from the browser to Google Gemini.
+- Voice-to-text uses the browser's speech recognition, which may send audio to the browser maker.
+
+## Free and Pro
+
+The gates are in `src/lib/plan.ts`. Pro covers voice entry, receipt scanning, Gemini, more than one active trip and trip PDF export. `Plan` is a preview switch: the user can edit it, so real billing needs a verified entitlement.
 
 ## Known limits
 
@@ -36,4 +49,4 @@ The app asks for the `drive.file` scope, so it can only see files it created its
 - The token is kept in `localStorage` until you sign out, so sign out on shared devices.
 - PDFs show `Rs.` instead of `₹`, and text in non-Latin scripts does not render in them.
 - Some mobile browsers cannot preview a PDF inside the page; the preview has **Open** and **Download** buttons for that.
-- Editing and deleting entries is done directly in the Google Sheet.
+- Editing and deleting entries, trips and trip expenses is done directly in the Google Sheet.

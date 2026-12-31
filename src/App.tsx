@@ -1,10 +1,13 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { CirclePlus, History as HistoryIcon, LogOut, RefreshCw, Sheet } from 'lucide-react';
+import { CirclePlus, History as HistoryIcon, LogOut, RefreshCw, Settings as SettingsIcon, Sheet, Users } from 'lucide-react';
 import { ensureToken, getAuthState, refreshOnTap, signOut, subscribe, type Session } from './google/auth';
 import { getSpreadsheetId, resetSpreadsheetCache } from './google/sheets';
 import { errorMessage } from './lib/format';
 import AddExpense from './components/AddExpense';
 import History from './components/History';
+import SettingsDrawer from './components/SettingsDrawer';
+import Trips from './components/Trips';
+import { loadSettings } from './google/settings';
 import LoginScreen from './components/LoginScreen';
 
 export default function App() {
@@ -14,7 +17,8 @@ export default function App() {
 }
 
 function Home({ session, needsReauth }: { session: Session; needsReauth: boolean }) {
-  const [tab, setTab] = useState<'add' | 'history'>('add');
+  const [tab, setTab] = useState<'add' | 'history' | 'trips'>('add');
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
   const [setupError, setSetupError] = useState('');
   const { profile, spreadsheetId } = session;
@@ -22,7 +26,9 @@ function Home({ session, needsReauth }: { session: Session; needsReauth: boolean
   // Verify (or create) the spreadsheet on every load.
   useEffect(() => {
     setSetupError('');
-    getSpreadsheetId().catch((e) => setSetupError(errorMessage(e)));
+    getSpreadsheetId()
+      .then(loadSettings)
+      .catch((e) => setSetupError(errorMessage(e)));
   }, [reloadKey]);
 
   const reconnect = async () => {
@@ -68,6 +74,17 @@ function Home({ session, needsReauth }: { session: Session; needsReauth: boolean
             <Sheet size={20} />
           </a>
         )}
+        <button
+          type="button"
+          aria-label="Settings"
+          className="p-2 text-slate-600"
+          onClick={() => {
+            refreshOnTap();
+            setSettingsOpen(true);
+          }}
+        >
+          <SettingsIcon size={20} />
+        </button>
         <button type="button" aria-label="Sign Out" className="p-2 text-slate-600" onClick={handleSignOut}>
           <LogOut size={20} />
         </button>
@@ -92,16 +109,20 @@ function Home({ session, needsReauth }: { session: Session; needsReauth: boolean
         )}
         {/* Kept mounted so a half-typed expense survives a visit to History. */}
         <div hidden={tab !== 'add'}>
-          <AddExpense userName={profile.name} reloadKey={reloadKey} />
+          <AddExpense userName={profile.name} reloadKey={reloadKey} onUpgrade={() => setSettingsOpen(true)} />
         </div>
         {tab === 'history' && <History userName={profile.name} reloadKey={reloadKey} />}
+        {tab === 'trips' && (
+          <Trips userName={profile.name} reloadKey={reloadKey} onUpgrade={() => setSettingsOpen(true)} />
+        )}
       </main>
 
-      <nav className="fixed inset-x-0 bottom-0 z-10 mx-auto grid max-w-md grid-cols-2 border-t border-slate-200 bg-white pb-[env(safe-area-inset-bottom)]">
+      <nav className="fixed inset-x-0 bottom-0 z-10 mx-auto grid max-w-md grid-cols-3 border-t border-slate-200 bg-white pb-[env(safe-area-inset-bottom)]">
         {(
           [
             ['add', 'Add', CirclePlus],
             ['history', 'History', HistoryIcon],
+            ['trips', 'Trips & Splits', Users],
           ] as const
         ).map(([id, label, Icon]) => (
           <button
@@ -119,6 +140,10 @@ function Home({ session, needsReauth }: { session: Session; needsReauth: boolean
           </button>
         ))}
       </nav>
+
+      {settingsOpen && (
+        <SettingsDrawer onClose={() => setSettingsOpen(false)} onSaved={() => setReloadKey((k) => k + 1)} />
+      )}
     </div>
   );
 }

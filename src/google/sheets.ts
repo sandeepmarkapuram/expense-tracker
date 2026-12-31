@@ -1,6 +1,6 @@
 import {
-  PEOPLE,
   TRANSACTION_TYPES,
+  UNSPECIFIED,
   type BankAccount,
   type Spender,
   type Transaction,
@@ -34,22 +34,22 @@ const TYPE_COLUMN = MONTH_HEADERS.indexOf('Type');
 
 // ---- cell helpers: typed values, so user text is never parsed as a formula ----
 
-const text = (value: string) => ({ userEnteredValue: { stringValue: value } });
-const header = (value: string) => ({ ...text(value), userEnteredFormat: { textFormat: { bold: true } } });
-const dateCell = (iso: string) => ({
+export const text = (value: string) => ({ userEnteredValue: { stringValue: value } });
+export const header = (value: string) => ({ ...text(value), userEnteredFormat: { textFormat: { bold: true } } });
+export const dateCell = (iso: string) => ({
   userEnteredValue: { numberValue: toSerial(iso) },
   userEnteredFormat: { numberFormat: { type: 'DATE', pattern: 'dd-mmm-yyyy' } },
 });
-const amountCell = (amount: number) => ({
+export const amountCell = (amount: number) => ({
   userEnteredValue: { numberValue: amount },
   userEnteredFormat: { numberFormat: { type: 'NUMBER', pattern: '#,##0.00' } },
 });
 
-const appendRow = (sheetId: number, values: object[]) => ({
+export const appendRow = (sheetId: number, values: object[]) => ({
   appendCells: { sheetId, rows: [{ values }], fields: 'userEnteredValue,userEnteredFormat.numberFormat' },
 });
 
-const writeHeaders = (sheetId: number, columnIndex: number, headers: string[]) => ({
+export const writeHeaders = (sheetId: number, columnIndex: number, headers: string[]) => ({
   updateCells: {
     start: { sheetId, rowIndex: 0, columnIndex },
     rows: [{ values: headers.map(header) }],
@@ -58,17 +58,17 @@ const writeHeaders = (sheetId: number, columnIndex: number, headers: string[]) =
 });
 
 /** Requests that create a tab together with its header row. */
-const createTab = (sheetId: number, title: string, headers: string[]) => [
+export const createTab = (sheetId: number, title: string, headers: string[]) => [
   { addSheet: { properties: { sheetId, title, gridProperties: { frozenRowCount: 1 } } } },
   writeHeaders(sheetId, 0, headers),
 ];
 
-const batchUpdate = (id: string, requests: object[]) => googleFetch(`${SHEETS}/${id}:batchUpdate`, { requests });
+export const batchUpdate = (id: string, requests: object[]) => googleFetch(`${SHEETS}/${id}:batchUpdate`, { requests });
 
 /** A1 range for a whole tab; apostrophes (Jan'27) must be doubled. */
 const a1 = (tab: string, cells: string) => `'${tab.replace(/'/g, "''")}'!${cells}`;
 
-async function listTabs(id: string): Promise<Map<string, number>> {
+export async function listTabs(id: string): Promise<Map<string, number>> {
   const data = await googleFetch<{ sheets?: { properties: { sheetId: number; title: string } }[] }>(
     `${SHEETS}/${id}?fields=sheets.properties(sheetId,title)`,
   );
@@ -145,7 +145,7 @@ export function resetSpreadsheetCache() {
 }
 
 /** Runs an operation, re-locating the spreadsheet if it was deleted while the app was open. */
-async function withSpreadsheet<T>(operation: (id: string) => Promise<T>): Promise<T> {
+export async function withSpreadsheet<T>(operation: (id: string) => Promise<T>): Promise<T> {
   try {
     return await operation(await getSpreadsheetId());
   } catch (error) {
@@ -155,7 +155,7 @@ async function withSpreadsheet<T>(operation: (id: string) => Promise<T>): Promis
   }
 }
 
-async function readRows(id: string, tabs: string[], cells: string): Promise<unknown[][][]> {
+export async function readRows(id: string, tabs: string[], cells: string): Promise<unknown[][][]> {
   const params = new URLSearchParams({
     valueRenderOption: 'UNFORMATTED_VALUE',
     dateTimeRenderOption: 'SERIAL_NUMBER',
@@ -186,7 +186,7 @@ async function ensureBankTab(id: string): Promise<number> {
 }
 
 /** Reads a number cell, including ones typed by hand into the sheet. */
-function parseAmount(cell: unknown): number | null {
+export function parseAmount(cell: unknown): number | null {
   const raw = typeof cell === 'number' ? cell : stripMoney(cell);
   const amount = raw === '' ? NaN : Number(raw);
   return Number.isFinite(amount) ? amount : null;
@@ -244,16 +244,80 @@ function parseType(cell: unknown): TransactionType {
   return TRANSACTION_TYPES.find((type) => type.toLowerCase() === value) ?? 'Expense';
 }
 
-/** Empty (older rows) or unrecognised names are "Unspecified". */
-function parseSpender(cell: unknown): Spender {
-  const value = String(cell ?? '').trim().toLowerCase();
-  return PEOPLE.find((person) => person.toLowerCase() === value) ?? 'Unspecified';
+const ensuring = new Map<string, Promise<number>>();
+
+/** Returns a tab's id, creating the tab with its headers when missing. */
+export function ensureTab(id: string, sheetId: number, title: string, headers: string[]): Promise<number> {
+  const key = `${id}|${title}`;
+  let pending = ensuring.get(key);
+  if (!pending) {
+    pending = (async () => {
+      const existing = (await listTabs(id)).get(title);
+      if (existing !== undefined) return existing;
+      try {
+        await batchUpdate(id, createTab(sheetId, title, headers));
+        return sheetId;
+      } catch (error) {
+        // Another device may have created it in between.
+        const created = (await listTabs(id)).get(title);
+        if (created === undefined) throw error;
+        return created;
+      }
+    })().finally(() => ensuring.delete(key));
+    ensuring.set(key, pending);
+  }
+  return pending;
+}
+
+/**
+ * Any name in the cell is kept, so rows of removed members still count. The
+ * first spelling seen wins, so "sandeep" and "Sandeep" are one person.
+ */
+function parseSpender(cell: unknown, names: Map<string, string>): Spender {
+  const value = String(cell ?? '').trim();
+  if (!value) return UNSPECIFIED;
+  const key = value.toLowerCase();
+  if (!names.has(key)) names.set(key, value);
+  return names.get(key)!;
+}
+
+/** Every distinct name in the Spent By column of the monthly tabs. */
+export async function readSpenderNames(id: string): Promise<string[]> {
+  const monthTabs = [...(await listTabs(id)).keys()].filter((tab) => parseMonthTab(tab));
+  if (monthTabs.length === 0) return [];
+  const names = new Map<string, string>();
+  for (const rows of await readRows(id, monthTabs, 'G2:G')) rows.forEach((row) => parseSpender(row[0], names));
+  names.delete(UNSPECIFIED.toLowerCase());
+  return [...names.values()];
+}
+
+/** Rewrites Spent By in every monthly tab, in one atomic request. */
+export function renameSpenders(renames: [from: string, to: string][]): Promise<void> {
+  return withSpreadsheet(async (id) => {
+    const sheetIds = [...(await listTabs(id))].filter(([tab]) => parseMonthTab(tab)).map(([, sheetId]) => sheetId);
+    const replace = (find: string, replacement: string) =>
+      sheetIds.map((sheetId) => ({
+        findReplace: {
+          find,
+          replacement,
+          matchEntireCell: true,
+          range: { sheetId, startRowIndex: 1, startColumnIndex: 6, endColumnIndex: 7 },
+        },
+      }));
+    // Through placeholders, so that swapping two names works.
+    const requests = [
+      ...renames.flatMap(([from], i) => replace(from, `__rename_${i}__`)),
+      ...renames.flatMap(([, to], i) => replace(`__rename_${i}__`, to)),
+    ];
+    if (requests.length > 0) await batchUpdate(id, requests);
+  });
 }
 
 /** Every row of every monthly tab. */
 async function readTransactions(id: string, tabs: Map<string, number>) {
   const monthTabs = [...tabs.keys()].filter((tab) => parseMonthTab(tab));
   const transactions: Transaction[] = [];
+  const names = new Map<string, string>();
   /** Unreadable rows per month tab */
   const skipped = new Map<string, number>();
   if (monthTabs.length === 0) return { transactions, skipped };
@@ -274,7 +338,7 @@ async function readTransactions(id: string, tabs: Map<string, number>) {
         particulars: String(row[1] ?? ''),
         mode: String(row[3] ?? ''),
         bankAccount: String(row[4] ?? ''),
-        spentBy: parseSpender(row[6]),
+        spentBy: parseSpender(row[6], names),
       });
     }
   });

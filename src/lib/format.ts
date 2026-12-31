@@ -1,4 +1,4 @@
-import { SPENDERS, type Spender, type TransactionType } from '../types';
+import { UNSPECIFIED, type Spender, type TransactionType } from '../types';
 
 const rupees = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' });
 const plain = new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -19,12 +19,22 @@ export function summarize(items: { type: TransactionType; amount: number }[]) {
   return { expenses, deposits, withdrawals: total('Withdraw'), netFlow };
 }
 
-/** Totals per person. "Unspecified" is listed only when such rows exist. */
-export function summarizeByPerson(items: { type: TransactionType; amount: number; spentBy: Spender }[]) {
-  return SPENDERS.flatMap((person) => {
-    const own = items.filter((item) => item.spentBy === person);
-    return person === 'Unspecified' && own.length === 0 ? [] : [{ person, ...summarize(own) }];
-  });
+/** The members, then any other names found in rows, then "Unspecified" if such rows exist. */
+export function listPeople(members: string[], items: { spentBy: Spender }[]): Spender[] {
+  const found = new Set(items.map((item) => item.spentBy));
+  const known = new Set(members.map((m) => m.toLowerCase()));
+  const others = [...found].filter((name) => name !== UNSPECIFIED && !known.has(name.toLowerCase())).sort();
+  return [...members, ...others, ...(found.has(UNSPECIFIED) ? [UNSPECIFIED] : [])];
+}
+
+export function summarizeByPerson(
+  members: string[],
+  items: { type: TransactionType; amount: number; spentBy: Spender }[],
+) {
+  return listPeople(members, items).map((person) => ({
+    person,
+    ...summarize(items.filter((item) => item.spentBy.toLowerCase() === person.toLowerCase())),
+  }));
 }
 
 export const errorMessage = (error: unknown) => (error instanceof Error ? error.message : 'Something went wrong.');

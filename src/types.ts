@@ -4,11 +4,46 @@ export type TransactionType = (typeof TRANSACTION_TYPES)[number];
 export const EXPENSE_MODES = ['PhonePe', 'GPay', 'Cash'] as const;
 export const DEPOSIT_MODES = ['Bank Transfer', 'PhonePe', 'GPay', 'Cash'] as const;
 
-export const PEOPLE = ['Sandeep', 'Soujanya'] as const;
-export type Person = (typeof PEOPLE)[number];
 /** Rows saved before the Spent By column existed have no person. */
-export const SPENDERS = [...PEOPLE, 'Unspecified'] as const;
-export type Spender = (typeof SPENDERS)[number];
+export const UNSPECIFIED = 'Unspecified';
+/** A member name from Settings, a name found in an older row, or UNSPECIFIED. */
+export type Spender = string;
+
+export type Plan = 'free' | 'pro';
+
+export interface Settings {
+  members: string[];
+  plan: Plan;
+  /** Optional; enables Gemini parsing */
+  geminiApiKey: string;
+  /** Whether the key is also stored in the sheet, for use on other devices */
+  syncKey: boolean;
+}
+
+export const TRIP_STATUSES = ['Active', 'Settled'] as const;
+export type TripStatus = (typeof TRIP_STATUSES)[number];
+export const SPLIT_TYPES = ['Equal', 'Exact'] as const;
+export type SplitType = (typeof SPLIT_TYPES)[number];
+
+export interface Trip {
+  id: string;
+  name: string;
+  members: string[];
+  status: TripStatus;
+  /** YYYY-MM-DD */
+  created: string;
+}
+
+export interface TripExpense {
+  tripId: string;
+  date: string;
+  description: string;
+  amount: number;
+  paidBy: string;
+  splitType: SplitType;
+  /** Share per member. For Equal splits only the names matter. */
+  shares: Record<string, number>;
+}
 
 export interface UserProfile {
   sub: string;

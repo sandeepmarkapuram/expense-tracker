@@ -1,9 +1,9 @@
-import type { Person } from '../types';
+import type { Spender } from '../types';
 import { formatINR, type summarizeByPerson } from '../lib/format';
 
 interface Props {
   people: ReturnType<typeof summarizeByPerson>;
-  selected: Person | 'All';
+  selected: Spender | 'All';
 }
 
 export default function PersonSummary({ people, selected }: Props) {
