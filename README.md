@@ -40,9 +40,11 @@ The app asks for the `drive.file` scope, so it can only see files it created its
 - In History, swipe a transaction left (or hover with a mouse) to edit or delete it. Changing the date to another month moves the row to that tab.
 - Voice-to-text uses the browser's speech recognition, which may send audio to the browser maker.
 
+The Privacy Policy is at `/privacy` (`src/components/PrivacyPolicy.tsx`). Update it when data handling changes.
+
 ## Free and Pro
 
-The gates are in `src/lib/plan.ts`. Pro covers voice entry, receipt scanning, AI providers, more than one active trip and trip PDF export. `Plan` is a preview switch: the user can edit it, so real billing needs a verified entitlement.
+The gates are in `src/lib/plan.ts`. Pro covers voice entry, receipt scanning, Smart Boost AI (saved keys are kept but unused on Free), more than one active trip and trip PDF export. `Plan` is a preview switch: the user can edit it, so real billing needs a verified entitlement.
 
 ## Known limits
 

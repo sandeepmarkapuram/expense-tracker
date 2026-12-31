@@ -6,7 +6,7 @@ import type { Plan } from '../types';
 export const PRO_FEATURES = {
   voice: 'Voice entry',
   scan: 'Receipt scanner',
-  gemini: 'Smart AI Boost (Gemini, Groq or OpenRouter)',
+  gemini: 'Smart Boost AI (Gemini, Groq or OpenRouter)',
   unlimitedTrips: 'Unlimited active trips',
   tripPdf: 'Trip PDF export',
 } as const;

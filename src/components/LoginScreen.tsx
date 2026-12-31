@@ -50,6 +50,9 @@ export default function LoginScreen() {
           {error}
         </p>
       )}
+      <a href="/privacy" className="text-sm text-slate-500 underline">
+        Privacy Policy
+      </a>
     </main>
   );
 }

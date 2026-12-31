@@ -1,10 +1,11 @@
 // Direct browser calls with the user's own free-tier API key. No server of ours is involved.
+import { hasFeature } from '../lib/plan';
 import type { AiProvider, Settings } from '../types';
 import { geminiText } from './gemini';
 
 type Service = Exclude<AiProvider, 'local'>;
 
-export type AiConfig = Pick<Settings, 'aiProvider' | 'geminiApiKey' | 'groqApiKey' | 'openrouterApiKey'>;
+export type AiConfig = Pick<Settings, 'plan' | 'aiProvider' | 'geminiApiKey' | 'groqApiKey' | 'openrouterApiKey'>;
 
 export interface InlineImage {
   mimeType: string;
@@ -52,13 +53,16 @@ const attemptsFor = (ai: AiConfig, service: Service, models: 'textModels' | 'vis
   return apiKey ? PROVIDERS[service][models].map((model) => ({ service, model, apiKey })) : [];
 };
 
+/** The one gate for every external AI call: none without Pro, even with a saved key. */
+const isOffline = (ai: AiConfig) => ai.aiProvider === 'local' || !hasFeature(ai.plan, 'gemini');
+
 /** Text goes to the chosen provider only. */
 export const textAttempts = (ai: AiConfig) =>
-  ai.aiProvider === 'local' ? [] : attemptsFor(ai, ai.aiProvider, 'textModels');
+  isOffline(ai) ? [] : attemptsFor(ai, ai.aiProvider as Service, 'textModels');
 
 /** Photos go to Gemini, then OpenRouter, whichever have keys. */
 export const visionAttempts = (ai: AiConfig) =>
-  ai.aiProvider === 'local'
+  isOffline(ai)
     ? []
     : [...attemptsFor(ai, 'gemini', 'visionModels'), ...attemptsFor(ai, 'openrouter', 'visionModels')];
 

@@ -40,7 +40,6 @@ interface Props {
 export default function SmartEntry({ accounts, disabled, onFill, onUpgrade }: Props) {
   const settings = useSettings();
   const { members, plan } = settings;
-  const ai = hasFeature(plan, 'gemini') ? settings : { ...settings, aiProvider: 'local' as const };
   const [input, setInput] = useState('');
   const [listening, setListening] = useState(false);
   const [busy, setBusy] = useState<'' | 'parse' | 'scan'>('');
@@ -57,7 +56,7 @@ export default function SmartEntry({ accounts, disabled, onFill, onUpgrade }: Pr
     setBusy('parse');
     setMessage('');
     try {
-      const { entry, warning } = await parseEntry(value, { members, accounts }, ai);
+      const { entry, warning } = await parseEntry(value, { members, accounts }, settings);
       onFill(entry);
       const found = entry.amount !== undefined ? 'Filled in below. Check it, then tap Save.' : 'No amount found. Fill in the rest below.';
       setMessage(warning ? `${warning} ${found}` : found);
@@ -111,7 +110,7 @@ export default function SmartEntry({ accounts, disabled, onFill, onUpgrade }: Pr
     setProgress(0);
     setMessage('');
     try {
-      const { receipt, warning } = await scanReceipt(file, ai, setProgress);
+      const { receipt, warning } = await scanReceipt(file, settings, setProgress);
       if (!receipt.amount && !receipt.particulars && !receipt.date) {
         return setMessage('Could not read this receipt. Try a sharper, well-lit photo.');
       }

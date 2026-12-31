@@ -1,9 +1,9 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { Crown, LoaderCircle, Plus, Trash2, X } from 'lucide-react';
+import { Crown, LoaderCircle, Lock, Plus, Trash2, X } from 'lucide-react';
 import { cleanNames, getSettings, loadSettings, saveSettings } from '../google/settings';
 import { checkSession, getAuthState, subscribe } from '../google/auth';
 import { errorMessage } from '../lib/format';
-import { PRO_FEATURES } from '../lib/plan';
+import { hasFeature, PRO_FEATURES } from '../lib/plan';
 import { AI_PROVIDERS, type AiProvider, type Plan } from '../types';
 import { PROVIDERS } from '../utils/aiProvider';
 
@@ -80,16 +80,18 @@ export default function SettingsDrawer({ onClose, onSaved }: { onClose: () => vo
     setBusy(true);
     setError('');
     try {
-      const geminiApiKey = draft.geminiApiKey.trim();
+      // Without Pro the AI controls are locked: keep what is already saved, keys included.
+      const ai = hasFeature(draft.plan, 'gemini') ? draft : getSettings();
+      const geminiApiKey = ai.geminiApiKey.trim();
       await saveSettings(
         {
           members: names,
           plan: draft.plan,
-          aiProvider: draft.aiProvider,
+          aiProvider: ai.aiProvider,
           geminiApiKey,
-          groqApiKey: draft.groqApiKey.trim(),
-          openrouterApiKey: draft.openrouterApiKey.trim(),
-          syncKey: draft.syncKey && geminiApiKey !== '',
+          groqApiKey: ai.groqApiKey.trim(),
+          openrouterApiKey: ai.openrouterApiKey.trim(),
+          syncKey: ai.syncKey && geminiApiKey !== '',
         },
         renames,
       );
@@ -101,6 +103,8 @@ export default function SettingsDrawer({ onClose, onSaved }: { onClose: () => vo
     }
   };
 
+  // Follows the preview toggle right away, before saving.
+  const aiLocked = !draft || !hasFeature(draft.plan, 'gemini');
   const provider = draft && draft.aiProvider !== 'local' ? PROVIDERS[draft.aiProvider] : null;
 
   return (
@@ -159,53 +163,67 @@ export default function SettingsDrawer({ onClose, onSaved }: { onClose: () => vo
               </section>
 
               <section className="space-y-2">
-                <h3 className="text-sm font-semibold">Smart AI Boost (Pro)</h3>
-                <select
-                  className="field"
-                  aria-label="AI provider"
-                  value={draft.aiProvider}
-                  onChange={(e) => update({ aiProvider: e.target.value as AiProvider })}
-                >
-                  {AI_PROVIDERS.map((id) => (
-                    <option key={id} value={id}>
-                      {id === 'local' ? 'Offline / Local Only' : `${PROVIDERS[id].name} (Free Tier)`}
-                    </option>
-                  ))}
-                </select>
-                {provider && (
-                  <>
-                    <input
-                      key={draft.aiProvider}
-                      className="field"
-                      type="password"
-                      autoComplete="off"
-                      placeholder={`${provider.name} API key`}
-                      aria-label={`${provider.name} API key`}
-                      value={draft[provider.keyField]}
-                      onChange={(e) => update({ [provider.keyField]: e.target.value })}
-                    />
-                    <p className="text-xs text-slate-500">
-                      Free key, no credit card: {provider.keySite}. It stays on this device.
-                    </p>
-                  </>
+                <h3 className="flex items-center gap-2 text-sm font-semibold">
+                  Smart Boost AI
+                  {aiLocked && (
+                    <span className="flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-xs text-amber-800">
+                      <Lock size={12} aria-hidden /> Pro
+                    </span>
+                  )}
+                </h3>
+                {aiLocked && (
+                  <p id="ai-locked" className="text-xs text-slate-500">
+                    Upgrade to Pro to enable Smart Boost AI (Gemini / Groq / OpenRouter).
+                  </p>
                 )}
-                {draft.aiProvider === 'gemini' && (
-                  <label className="flex items-start gap-2 text-sm">
-                    <input
-                      type="checkbox"
-                      className="mt-1"
-                      checked={draft.syncKey}
-                      onChange={(e) => update({ syncKey: e.target.checked })}
-                    />
-                    <span>Also save the key in my sheet, for my other devices. Anyone you share the sheet with can read it.</span>
-                  </label>
-                )}
-                <p className="text-xs text-slate-500">
-                  {provider
-                    ? 'Typed or spoken text goes to the chosen provider. Receipt photos go to Gemini, then OpenRouter, if you have saved their keys. Free tiers may use what you send to improve their models.'
-                    : 'Text and receipts are read on this device.'}{' '}
-                  Voice-to-text is done by your browser, which may use its maker's servers.
-                </p>
+                <fieldset disabled={aiLocked} aria-describedby={aiLocked ? 'ai-locked' : undefined} className="space-y-2 disabled:opacity-50">
+                  <select
+                    className="field"
+                    aria-label="AI provider"
+                    value={draft.aiProvider}
+                    onChange={(e) => update({ aiProvider: e.target.value as AiProvider })}
+                  >
+                    {AI_PROVIDERS.map((id) => (
+                      <option key={id} value={id}>
+                        {id === 'local' ? 'Offline / Local Only' : `${PROVIDERS[id].name} (Free Tier)`}
+                      </option>
+                    ))}
+                  </select>
+                  {provider && (
+                    <>
+                      <input
+                        key={draft.aiProvider}
+                        className="field"
+                        type="password"
+                        autoComplete="off"
+                        placeholder={`${provider.name} API key`}
+                        aria-label={`${provider.name} API key`}
+                        value={draft[provider.keyField]}
+                        onChange={(e) => update({ [provider.keyField]: e.target.value })}
+                      />
+                      <p className="text-xs text-slate-500">
+                        Free key, no credit card: {provider.keySite}. It stays on this device.
+                      </p>
+                    </>
+                  )}
+                  {draft.aiProvider === 'gemini' && (
+                    <label className="flex items-start gap-2 text-sm">
+                      <input
+                        type="checkbox"
+                        className="mt-1"
+                        checked={draft.syncKey}
+                        onChange={(e) => update({ syncKey: e.target.checked })}
+                      />
+                      <span>Also save the key in my sheet, for my other devices. Anyone you share the sheet with can read it.</span>
+                    </label>
+                  )}
+                  <p className="text-xs text-slate-500">
+                    {provider && !aiLocked
+                      ? 'Typed or spoken text goes to the chosen provider. Receipt photos go to Gemini, then OpenRouter, if you have saved their keys. Free tiers may use what you send to improve their models.'
+                      : 'Text and receipts are read on this device.'}{' '}
+                    Voice-to-text is done by your browser, which may use its maker's servers.
+                  </p>
+                </fieldset>
               </section>
 
               <section className="space-y-2 rounded-2xl border border-amber-200 bg-amber-50 p-4">
@@ -229,6 +247,10 @@ export default function SettingsDrawer({ onClose, onSaved }: { onClose: () => vo
               </section>
             </>
           )}
+          {/* A new tab, so unsaved edits here are not lost. */}
+          <a href="/privacy" target="_blank" rel="noreferrer" className="block text-center text-sm text-slate-600 underline">
+            Privacy Policy
+          </a>
           {error && (
             <p role="alert" className="rounded-xl bg-red-50 p-3 text-sm text-red-800">
               {error}{' '}
